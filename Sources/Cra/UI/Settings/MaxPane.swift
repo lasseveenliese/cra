@@ -7,6 +7,7 @@ import SwiftUI
 /// the model sends nothing (and, with Instant Links on, that its searches go to the search engine).
 /// While Apple Intelligence can't run, "Enable Max" says why and how to turn it on (#1964).
 struct MaxPane: View {
+    let nav: SettingsNavigation
     @Environment(SidebarStore.self) private var store
     private var service: TidyTabsService { TidyTabsService.shared }
     private var notifier: PageWatchNotifier { PageWatchNotifier.shared }
@@ -16,7 +17,7 @@ struct MaxPane: View {
     var body: some View {
         @Bindable var store = store
         let available = service.status == .available
-        let features = [store.settings.tidyTabs, store.settings.tidyTabTitles, store.settings.tidyDownloads, store.settings.tidyGroupNames, store.settings.groupEmoji, store.settings.groupAutoColor, store.settings.fiveSecondPreviews, store.settings.askOnPage, store.settings.instantLinks, store.settings.chatGPTInCommandBar, store.settings.notifyMe]
+        let features = [store.settings.tidyTabs, store.settings.tidyTabTitles, store.settings.responsiveTabTitles, store.settings.tidyDownloads, store.settings.tidyGroupNames, store.settings.groupEmoji, store.settings.groupAutoColor, store.settings.fiveSecondPreviews, store.settings.askOnPage, store.settings.instantLinks, store.settings.chatGPTInCommandBar, store.settings.notifyMe]
         SettingsScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 MaxBanner()
@@ -52,6 +53,7 @@ struct MaxPane: View {
                             Button(MaxMasterSwitch.title(features)) {
                                 store.settings.tidyTabs = on
                                 store.settings.tidyTabTitles = on
+                                store.settings.responsiveTabTitles = on
                                 store.settings.tidyDownloads = on
                                 store.settings.tidyGroupNames = on
                                 store.settings.groupEmoji = on
@@ -71,13 +73,14 @@ struct MaxPane: View {
                     SettingsFeatureCard {
                         // Arc's first Max row (MaxSettingsUnit.askOnPage), with its text.
                         SettingsSwitchRow("Ask on Page",
-                                  detail: "Press Command + F on any page to ask a question and let Max answer it for you in seconds.",
+                                  detail: "Press ⌘F on any page to ask a question and let Max answer it for you in seconds.",
                                   isOn: $store.settings.askOnPage, enabled: available) {
                     AskOnPagePicture()
                 }
                 SettingsCardDivider()
                         SettingsSwitchRow("Tidy Tabs",
-                                  detail: Text(L10n.tr("Press the \(Image(nsImage: BroomGlyph.image).renderingMode(.template)) icon to let your Sidebar organize itself whenever you have six or more Today Tabs.")),
+                                  detail: Text(L10n.tr("Press the \(L10nSlots.at(0)) icon to let your Sidebar organize itself whenever you have six or more Today Tabs."),
+                                               slots: [Text(Image(nsImage: BroomGlyph.image).renderingMode(.template))]),
                                   isOn: $store.settings.tidyTabs, enabled: available) {
                     TidyTabsPicture()
                 }
@@ -92,6 +95,14 @@ struct MaxPane: View {
                                   detail: "Have your tabs automatically renamed with tidier, shorter titles when you Pin them.",
                                   isOn: $store.settings.tidyTabTitles, enabled: available) {
                     TidyTabTitlesPicture()
+                }
+                // Cra's own, after Dia's demo, beside Tidy Tab Titles: a title too long for its row gets a shorter one from
+                // the model (ResponsiveTitle). Greyed like the other Max switches while Apple Intelligence can't run.
+                SettingsCardDivider()
+                SettingsSwitchRow("Responsive tab titles",
+                                  detail: "Tab titles too long for the sidebar get a shorter version that fits its width.",
+                                  isOn: $store.settings.responsiveTabTitles, enabled: available) {
+                    ResponsiveTabTitlesPicture()
                 }
                 SettingsCardDivider()
                 SettingsSwitchRow("Tidy Downloads",
@@ -164,8 +175,9 @@ struct MaxPane: View {
         .scrollIndicators(.automatic)
         // Coming back from System Settings brings Cra to the front, which reads the status again;
         // a model still downloading gets there without that.
-        .task {
-            while !Task.isCancelled {
+        // The window is kept when it closes, so the pane is still there then.
+        .task(id: nav.isOpen) {
+            while nav.isOpen, !Task.isCancelled {
                 service.refresh()
                 try? await Task.sleep(for: .seconds(3))
             }

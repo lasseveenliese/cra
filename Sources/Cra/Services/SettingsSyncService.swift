@@ -104,8 +104,9 @@ final class SettingsSyncService {
 
     /// The last few bundles written or applied here, so a bundle the other Mac wrote from one of
     /// them is merged with what changed here since, not applied whole (SidebarMerge).
-    /// Loaded on first use, not at launch: eight sidebars to decode.
-    private let historyFile = JSONStore<SyncHistory>("sync-history.json")
+    /// Loaded on first use, not at launch: eight sidebars to decode. Written with every bundle, so without indentation,
+    /// which was a third of the file.
+    private let historyFile = JSONStore<SyncHistory>("sync-history.json", prettyPrinted: false)
 
     @ObservationIgnored private lazy var history: SyncHistory = historyFile.load(or: { SyncHistory() })
 
@@ -115,6 +116,10 @@ final class SettingsSyncService {
 
     /// The poller's interval, by whether Cra is in front (#2224).
     @ObservationIgnored private var pollPace = SyncPollPace()
+    /// How long nobody has touched the Mac, and when the poller last looked (SyncPollPace.looks). The app delegate sets
+    /// the first; a test's service has someone at it.
+    @ObservationIgnored var secondsSinceInput: () -> TimeInterval = { 0 }
+    @ObservationIgnored private var lastPollerLook: Date?
 
     // CloudKit (#1670, docs/sync-cloudkit.md)
 
@@ -338,6 +343,11 @@ extension SettingsSyncService {
         var keybindings: Data
         var easels: [String: String]
         var pictures: Set<String>
+
+        func differsOnlyInPages(from other: Shape) -> Bool {
+            settings == other.settings && keybindings == other.keybindings && easels == other.easels && pictures == other.pictures
+                && document.differsOnlyInPages(from: other.document)
+        }
     }
 
     /// The sidebar, the settings or an easel changed: a look (and a write) a few seconds after the last change,
@@ -350,13 +360,26 @@ extension SettingsSyncService {
             writeSoon = nil
             let shape = currentShape()
             guard shape != writtenShape else { return }
-            CraLog.note("sync: a change here, written now rather than at the next look")
-            let before = state.lastWritten?.id
-            poll { [weak self] in
-                guard let self else { return }
-                // The look wrote nothing and waits for nothing: the folder already has this (a write sets it itself).
-                if state.lastWritten?.id == before, !awaitingDownload, pendingChoice == nil, error == nil, picturesRunning == nil { writtenShape = shape }
+            if let writtenShape, shape.differsOnlyInPages(from: writtenShape) {
+                writeSoon = clock.after(SettingsSync.pagesSettleDelay - SettingsSync.writeSoonDelay) { [weak self] in
+                    guard let self else { return }
+                    writeSoon = nil
+                    let shape = currentShape()
+                    if shape != self.writtenShape { writeChange(shape) }
+                }
+                return
             }
+            writeChange(shape)
+        }
+    }
+
+    private func writeChange(_ shape: Shape) {
+        CraLog.note("sync: a change here, written now rather than at the next look")
+        let before = state.lastWritten?.id
+        poll { [weak self] in
+            guard let self else { return }
+            // The look wrote nothing and waits for nothing: the folder already has this (a write sets it itself).
+            if state.lastWritten?.id == before, !awaitingDownload, pendingChoice == nil, error == nil, picturesRunning == nil { writtenShape = shape }
         }
     }
 
@@ -843,9 +866,10 @@ extension SettingsSyncService {
         return d
     }()
 
-    /// This Mac's bundle, encoded, and what it was made from. A look every 30 seconds used to sort,
+    /// This Mac's bundle and what it was made from. A look every 30 seconds used to sort,
     /// encode and hash the whole sidebar each time, also when nothing had changed (#615): now that
-    /// happens again only when the sidebar, the settings or the shortcuts did.
+    /// happens again only when the sidebar, the settings or the shortcuts did. Encoded and hashed only
+    /// when `localFiles` asks: the check after a tab switch or a page change goes by the values alone.
     private struct Local {
         struct Key: Equatable {
             var document: SidebarStore.DocumentKey
@@ -854,11 +878,13 @@ extension SettingsSyncService {
         }
         var key: Key
         var bundle: Bundle
-        var files: [String: Data]
-        var hashes: [String: String]
+        /// Empty until encoded.
+        var files: [String: Data] = [:]
+        var hashes: [String: String] = [:]
     }
 
-    private func localFiles() throws -> Local {
+    /// This Mac's bundle as values, `files` and `hashes` perhaps still empty.
+    private func localValues() -> Local {
         let keys = (try? Data(contentsOf: AppPaths.file(SettingsSync.keybindingsName))) ?? Data("{}".utf8)
         let settings = store.settings.forSync()
         let key = Local.Key(document: store.documentKey, settings: settings, keybindings: keys)
@@ -866,21 +892,22 @@ extension SettingsSyncService {
         var doc = store.document.forSync()
         // The store keeps items in a dictionary: the same sidebar must encode to the same bytes.
         doc.sortItemsForSync()
-        let bundle = Bundle(document: doc, settings: settings, keybindings: keys)
-        let files = try files(of: bundle)
-        localEncodes += 1
-        let made = Local(key: key, bundle: bundle, files: files, hashes: files.mapValues(Self.hash))
+        let made = Local(key: key, bundle: Bundle(document: doc, settings: settings, keybindings: keys))
         local = made
         return made
     }
 
-    private func localBundle() -> Bundle {
-        if let made = try? localFiles() { return made.bundle }
-        var doc = store.document.forSync()
-        doc.sortItemsForSync()
-        let keys = (try? Data(contentsOf: AppPaths.file(SettingsSync.keybindingsName))) ?? Data("{}".utf8)
-        return Bundle(document: doc, settings: store.settings.forSync(), keybindings: keys)
+    private func localFiles() throws -> Local {
+        var made = localValues()
+        guard made.files.isEmpty else { return made }
+        made.files = try files(of: made.bundle)
+        localEncodes += 1
+        made.hashes = made.files.mapValues(Self.hash)
+        local = made
+        return made
     }
+
+    private func localBundle() -> Bundle { localValues().bundle }
 
     private func files(of bundle: Bundle) throws -> [String: Data] {
         [SettingsSync.sidebarName: try Self.encoder.encode(bundle.document),
@@ -1841,10 +1868,16 @@ extension SettingsSyncService {
 
     private func startPoller() {
         poller?.cancel()
-        poller = clock.every(pollPace.interval) { [weak self] in self?.pollerLook() }
+        poller = clock.every(pollPace.interval) { [weak self] in
+            guard let self, pollPace.looks(secondsSinceInput: secondsSinceInput(),
+                                           sinceLastLook: lastPollerLook.map { self.clock.now.timeIntervalSince($0) } ?? .infinity)
+            else { return }
+            pollerLook()
+        }
     }
 
     private func pollerLook() {
+        lastPollerLook = clock.now
         // CloudKit: a round fetches what other Macs saved, and looks at the mirror after.
         if cloud != nil, location == .iCloud { scheduleCloudRound() } else { poll() }
     }
@@ -2250,6 +2283,7 @@ extension SettingsSyncService {
     /// zone's record is merged in (entries this Mac lacks, unless the tab is open here; entries the other Mac took out),
     /// and this Mac's record goes up when it differs from the zone's. Another Mac sent first: the next round merges theirs.
     private func syncArchive(_ cloud: CloudSyncMirror) async throws {
+        store.waitForSecondaryLoad()
         let now = clock.now
         var open: [ArchivedItem] = []
         var gone = ArchiveSync.gone(seen: cloud.archiveLocal.seen, after: store.archive, known: cloud.archiveLocal.goneByID, now: now)

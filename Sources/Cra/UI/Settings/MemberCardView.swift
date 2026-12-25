@@ -36,7 +36,7 @@ struct SyncPane: View {
             .padding(.bottom, SettingsMetrics.paneBottom)
         }
         .scrollIndicators(.automatic)
-        .onAppear { system.refresh() }
+        .onAppear { system.refreshSoon() }
         .sheet(isPresented: $nav.sharing) { ShareCraSheet() }
     }
 }
@@ -317,7 +317,7 @@ struct MemberCardFace: View {
                     Hatch().stroke(theme.deep.opacity(0.7), lineWidth: 0.6).frame(width: 12)
                         .clipped()
                         .overlay(Rectangle().stroke(theme.deep, lineWidth: 1))
-                    Text(card.since.formatted(.dateTime.day().month(.abbreviated).year()))
+                    Text(card.since.formatted(.dateTime.day().month(.abbreviated).year().locale(L10n.dateLocale())))
                         .font(.system(size: 8, weight: .bold)).padding(.horizontal, 6)
                 }
                 .frame(height: 15)
@@ -609,7 +609,7 @@ struct ShareCraSheet: View {
                 copied = true
                 Task { try? await Task.sleep(for: .seconds(2)); copied = false }
             } label: {
-                Text(copied ? "COPIED!" : "COPY LINK")
+                Text(copied ? L10n.tr("COPIED!") : L10n.tr("COPY LINK"))
                     .font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
                     .frame(maxWidth: .infinity).frame(height: 30)
                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Self.green))

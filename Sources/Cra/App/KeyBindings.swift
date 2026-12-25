@@ -35,6 +35,15 @@ extension Shortcut {
     }
 }
 
+extension NSEvent {
+    /// Whether this press is macOS's key for the next window (NextWindowKey), read live so a changed setting applies.
+    var isNextWindowKey: Bool {
+        guard type == .keyDown else { return false }
+        let stored = CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString, "com.apple.symbolichotkeys" as CFString)
+        return NextWindowKey.matches(keyCode: keyCode, modifiers: modifierFlags.rawValue, stored: stored as? [String: Any])
+    }
+}
+
 enum MenuSection: String, Codable {
     case app, file, edit, view, tabs, spaces, archive, window, help, none
 }
@@ -59,6 +68,11 @@ struct KeyAction: Identifiable, Hashable {
 @Observable
 final class KeyBindingRegistry {
     private(set) var actions: [KeyAction]
+    /// Only assigned tab keys take part in event matching. The command bar already lists the tabs.
+    private(set) var tabActions: [KeyAction] = []
+    @ObservationIgnored var canSwitchToTab: (UUID) -> Bool = { _ in true }
+    @ObservationIgnored var textFieldHasKey: (NSEvent) -> Bool = { _ in false }
+    @ObservationIgnored weak var recordingWindow: NSWindow?
 
     @ObservationIgnored private let overridesFile = JSONStore<KeyBindingOverrides>("keybindings.json")
 
@@ -77,6 +91,10 @@ final class KeyBindingRegistry {
     /// Whether a command is offered now: the commands of Open folders on cards only while cards are on
     /// (TabGroupEdits.offers). AppDelegate asks the settings; until it does, every command is.
     @ObservationIgnored var offers: (String) -> Bool = { _ in true }
+
+    /// The window context used to disambiguate commands sharing a shortcut (SharedShortcut, #2368).
+    /// AppDelegate reads the event's window; until it does, none is assumed.
+    @ObservationIgnored var shortcutContext: (NSEvent) -> SharedShortcut.Context = { _ in .init() }
 }
 
 extension KeyBindingRegistry {
@@ -101,11 +119,39 @@ extension KeyBindingRegistry {
         for i in actions.indices {
             if let o = overrides.shortcuts[actions[i].id] { actions[i].shortcuts = o }
         }
+        tabActions = overrides.shortcuts.keys.sorted().compactMap { id in
+            guard PinnedTabShortcut.tabID(for: id) != nil,
+                  let keys = overrides.shortcuts[id]?.filter(PinnedTabShortcut.accepts), !keys.isEmpty else { return nil }
+            return KeyAction(id: id, name: L10n.key("Switch to Pinned Tab"), section: .none, shortcuts: keys, inCommandBar: false)
+        }
     }
 
-    func action(_ id: String) -> KeyAction? { actions.first { $0.id == id } }
+    func action(_ id: String) -> KeyAction? { actions.first { $0.id == id } ?? tabActions.first { $0.id == id } }
+
+    /// A new tab shortcut must not shadow a command (even one temporarily off) or a different tab. Conversely,
+    /// editing a command must not silently take an assigned tab's keys.
+    func tabConflict(_ chord: Shortcut, for id: String) -> KeyAction? {
+        if PinnedTabShortcut.tabID(for: id) != nil,
+           let command = actions.first(where: { $0.shortcuts.contains(chord) }) { return command }
+        return tabActions.first { $0.id != id && $0.shortcuts.contains(chord) }
+    }
+
+    /// Some macOS commands, including Quit and Copy, have a menu item but no KeyAction.
+    func menuConflict(_ chord: Shortcut, in menu: NSMenu?) -> String? {
+        for item in menu?.items ?? [] {
+            if let submenu = item.submenu, let title = menuConflict(chord, in: submenu) { return title }
+            if chord.matchesMenuEquivalent(item.keyEquivalent, modifiers: item.keyEquivalentModifierMask.rawValue) {
+                return item.title
+            }
+        }
+        return nil
+    }
 
     func setShortcuts(_ shortcuts: [Shortcut], for id: String) {
+        if shortcuts.isEmpty, PinnedTabShortcut.tabID(for: id) != nil {
+            resetShortcuts(for: id)
+            return
+        }
         overrides.shortcuts[id] = shortcuts
         overridesFile.save(overrides)
         apply()
@@ -129,6 +175,7 @@ extension KeyBindingRegistry {
         overrides.shortcuts[id] = nil
         overrides.priorities[id] = nil
         overridesFile.save(overrides)
+        tabActions.removeAll { $0.id == id }
         if let d = defaultActions.first(where: { $0.id == id }), let i = actions.firstIndex(where: { $0.id == id }) {
             actions[i].shortcuts = d.shortcuts
         }
@@ -148,17 +195,47 @@ extension KeyBindingRegistry {
         overrides = KeyBindingOverrides()
         overridesFile.saveNow(overrides)
         actions = defaultActions
+        tabActions = []
         NotificationCenter.default.post(name: .craKeyBindingsChanged, object: nil)
     }
 
-    /// The action a key press runs: the first one offered whose shortcut it types, else the first one
-    /// whose key sits where the press's does (KeyChord.first). A command not offered leaves its keys
-    /// to the page and to the other commands.
-    func action(for event: NSEvent) -> KeyAction? {
+    /// A shortcut match plus whether another offered command sits ahead of it in registry order
+    /// (and in AppKit's menu bar, which must be skipped so the earlier item does not claim the key).
+    struct ResolvedAction {
+        var action: KeyAction
+        var bypassesMenuBar: Bool
+    }
+
+    /// Resolves `event` to the command it runs, disambiguating shared shortcuts by `shortcutContext` (#2368).
+    func resolvedAction(for event: NSEvent) -> ResolvedAction? {
         guard let press = Shortcut.press(event) else { return nil }
         // Exit's keys are read where it acts (a Peek, the window's full screen), never as a command's (#1512).
-        return KeyChord.first(in: actions, chords: { self.offers($0.id) && ExitShortcut.isLookedUpByKey($0.id) ? $0.shortcuts : [] },
-                              press: press, typable: KeyboardLayoutCharacters.types)
+        let matching = KeyChord.matches(in: actions,
+                                        chords: { self.offers($0.id) && ExitShortcut.isLookedUpByKey($0.id) ? $0.shortcuts : [] },
+                                        press: press, typable: KeyboardLayoutCharacters.types)
+        guard !matching.isEmpty else { return tabAction(for: event, press: press).map { ResolvedAction(action: $0, bypassesMenuBar: false) } }
+        if matching.count == 1 { return ResolvedAction(action: matching[0], bypassesMenuBar: false) }
+        let ids = matching.map(\.id)
+        guard let chosenID = SharedShortcut.pick(from: ids, context: shortcutContext(event)),
+              let chosen = matching.first(where: { $0.id == chosenID }) else { return nil }
+        return ResolvedAction(action: chosen, bypassesMenuBar: SharedShortcut.bypassesMenuBar(chosen: chosenID, matching: ids))
+    }
+
+    /// The pinned tab or favorite a key press switches to, once no command has it.
+    private func tabAction(for event: NSEvent, press: KeyChord.Press) -> KeyAction? {
+        guard !tabActions.isEmpty, PinnedTabShortcut.hasModifier(press.modifiers),
+              let action = KeyChord.first(in: tabActions, chords: { $0.shortcuts }, press: press, typable: KeyboardLayoutCharacters.types),
+              !PinnedTabShortcut.leavesKeyToEditor(press.modifiers) || !textFieldHasKey(event),
+              let tab = PinnedTabShortcut.tabID(for: action.id), canSwitchToTab(tab) else { return nil }
+        return action
+    }
+
+    /// The action a key press runs: the first one offered whose shortcut it types, else the first one
+    /// whose key sits where the press's does (KeyChord.matches), disambiguated by `shortcutContext`
+    /// when commands share a shortcut (#2368). A command not offered leaves its keys to the page and
+    /// to the other commands.
+    func action(for event: NSEvent) -> KeyAction? {
+        resolvedAction(for: event)?.action
     }
 
     /// Arc's Exit (#1512): whether `event` is its keys (⎋ unless the user gave it others; none, nothing exits by key).
@@ -401,6 +478,10 @@ extension KeyBindingRegistry {
             KeyAction(id: "settings", name: L10n.key("Settings…"), section: .app, shortcuts: [Shortcut(",", cmd)], triggers: ["preferences", "settings"]),
             KeyAction(id: "quickActions", name: L10n.key("Quick Actions…"), section: .none, shortcuts: [],
                       triggers: ["manage quick actions", "aliases", "url aliases"], symbol: "bolt.fill"),
+            // Not in Arc (Duro on Discord, 23 Dec 2026): one's own ad block filters, ready to type in (AdBlockFilters).
+            KeyAction(id: "editAdBlockFilters", name: L10n.key("Edit Ad Block Filters…"), section: .none, shortcuts: [],
+                      triggers: ["adblock", "ad block", "adblocker", "block ads", "block list", "blocklist", "filter list", "my filters",
+                                 "custom filters"], symbol: "hand.raised"),
             // Arc's app menu: Share Arc, its "Share Arc with a friend" sheet (AppMenu, ShareCra).
             KeyAction(id: "shareCra", name: ShareCra.menuTitle, section: .app, shortcuts: [],
                       triggers: ["share cra", "invite", "invite a friend", "gift", "tell a friend", "refer a friend", "share with a friend"],
@@ -438,7 +519,7 @@ extension KeyBindingRegistry {
         }
         for n in 1...9 {
             // Arc: ⌘9 is "Go to last Sidebar Item", as in Chrome.
-            list.append(KeyAction(id: "item\(n)", name: n == 9 ? "Go to Last Tab" : "Go to Tab \(n)", section: .tabs,
+            list.append(KeyAction(id: "item\(n)", name: n == 9 ? L10n.key("Go to Last Tab") : L10n.key("Go to Tab \(n)"), section: .tabs,
                                   shortcuts: [Shortcut("\(n)", cmd)], triggers: ["\(n). tab", "\(n). item"], inCommandBar: false))
             list.append(KeyAction(id: "space\(n)", name: L10n.key("Go to Space \(n)"), section: .spaces,
                                   shortcuts: [Shortcut("\(n)", .control)], inCommandBar: false))

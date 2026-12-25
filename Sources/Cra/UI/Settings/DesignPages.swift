@@ -19,14 +19,14 @@ struct DesignAddressBarPage: View {
                 // GitHub #344, not in Arc: Arc's address opens its address panel on a click (#663).
                 // It applies to the toolbar's address as well (Discord #help, 25 Nov).
                 SettingsSwitchRow("Edit the address in place",
-                                  detail: "Click the address to edit it in place. \(KeyBindingRegistry.shared.action("editURL")?.primary?.display ?? "⌘L") still opens the command bar.",
+                                  detail: L10n.tr("Click the address to edit it in place. \(KeyBindingRegistry.shared.action("editURL")?.primary?.display ?? "⌘L") still opens the command bar."),
                                   isOn: $store.settings.editAddressInPlace) { SettingsArt.editAddressInPlace }
                 // Not in Arc (Zen's and Chrome's address bar; asked on X, Victor 5 Dec 2026): Arc opens the centred bar
                 // from the toolbar's address on ordinary sites (ToolbarAddressPanel). Only with the toolbar on.
                 if SettingsGate.toolbarSuggestions.isOpen(gate) {
                     SettingsCardDivider()
                     SettingsSwitchRow("Show suggestions under the toolbar’s address",
-                                      detail: "Click the toolbar’s address or press \(KeyBindingRegistry.shared.action("editURL")?.primary?.display ?? "⌘L") to edit it in place, with suggestions below.",
+                                      detail: L10n.tr("Click the toolbar’s address or press \(KeyBindingRegistry.shared.action("editURL")?.primary?.display ?? "⌘L") to edit it in place, with suggestions below."),
                                       isOn: $store.settings.suggestionsUnderToolbarAddress) { SettingsArt.toolbarSuggestions }
                 }
                 SettingsCardDivider()
@@ -62,11 +62,9 @@ struct DesignSidebarPage: View {
                                    detail: "When the space’s name shows above your tabs.",
                                    picture: { SettingsArt.spaceHeaderAnySpaces },
                                    trailing: {
-                                       Picker(L10n.tr("Space header"), selection: Binding(get: { SpaceHeaderChoice(store.settings) },
-                                                                                 set: { store.settings = $0.applied(to: store.settings) })) {
-                                           ForEach(SpaceHeaderChoice.allCases, id: \.self) { Text($0.title).tag($0) }
-                                       }
-                                       .labelsHidden().fixedSize()
+                                       SettingsMenu("Space header", selection: Binding(get: { SpaceHeaderChoice(store.settings) },
+                                                                                       set: { store.settings = $0.applied(to: store.settings) }),
+                                                    values: SpaceHeaderChoice.allCases) { $0.title }
                                    })
                 SettingsCardDivider()
                 // Ideas #366, not in Arc: the space's colours thin over a glass (SidebarGlass).
@@ -79,13 +77,10 @@ struct DesignSidebarPage: View {
                                    detail: "Tinted or Clear glass on Favorites, the address field and the player; Tinted also on the open tab. macOS 26+.",
                                    picture: { SettingsArt.liquidGlassSidebarControls(activeOnly: store.settings.glassStyle == .clear) },
                                    trailing: {
-                                       Picker(L10n.tr("Liquid Glass sidebar controls"),
-                                              selection: Binding(get: { GlassControlsChoice(store.settings) },
-                                                                 set: { store.settings = $0.applied(to: store.settings) })) {
-                                           ForEach(GlassControlsChoice.allCases, id: \.self) { Text($0.title).tag($0) }
-                                       }
-                                       .labelsHidden().fixedSize()
-                                       .disabled(!SidebarControlGlass.isSupported)
+                                       SettingsMenu("Liquid Glass sidebar controls",
+                                                    selection: Binding(get: { GlassControlsChoice(store.settings) },
+                                                                       set: { store.settings = $0.applied(to: store.settings) }),
+                                                    values: GlassControlsChoice.allCases, enabled: SidebarControlGlass.isSupported) { $0.title }
                                    })
                 if glassEnabled && store.settings.glassStyle == .tinted {
                     SettingsCardDivider()
@@ -168,10 +163,8 @@ struct DesignSidebarPage: View {
                                    detail: "A bright edge and soft glow on the open tab.",
                                    picture: { SettingsArt.tabSize(store.settings.tabSize) },
                                    trailing: {
-                                       Picker(L10n.tr("Selected tab glow"), selection: $store.settings.selectedTabGlow) {
-                                           ForEach(SelectedTabGlow.allCases, id: \.self) { Text($0.title).tag($0) }
-                                       }
-                                       .labelsHidden().fixedSize()
+                                       SettingsMenu("Selected tab glow", selection: $store.settings.selectedTabGlow,
+                                                    values: SelectedTabGlow.allCases) { $0.title }
                                    })
                 SettingsCardDivider()
                 // Not in Arc (Dia has it): a card beside a resting tab (TabHoverCard).
@@ -339,12 +332,10 @@ struct DesignPagesPage: View {
     }
 
     private var keptLightDetail: String {
-        let lead = L10n.tr("These sites stay light.")
-        switch store.settings.lightWebsiteList.count {
-        case 0: return lead
-        case 1: return lead + " 1 site listed."
-        case let n: return lead + " \(n) sites listed."
-        }
+        let n = store.settings.lightWebsiteList.count
+        guard n > 0 else { return L10n.tr("These sites stay light.") }
+        let listed = L10n.plural("%lld sites listed.", one: "%lld site listed.", n)
+        return L10n.tr("These sites stay light. \(listed)")
     }
 }
 
@@ -362,6 +353,11 @@ struct DesignCommandBarPage: View {
                 SettingsSwitchRow("Fill the command bar with the site’s color",
                                   detail: "Site searches, like YouTube’s, take the site’s color.",
                                   isOn: $store.settings.commandBarSiteColor) { SettingsArt.commandBarSiteColor }
+                SettingsCardDivider()
+                // GitHub #2478: on as in Arc, which has no switch for it.
+                SettingsSwitchRow("Past searches in site search",
+                                  detail: "List what you searched for on the site before.",
+                                  isOn: $store.settings.siteSearchHistory) { SettingsArt.siteSearchHistory }
                 SettingsCardDivider()
                 // Discussion #2011, not in Arc (its bar is a frosted panel): macOS 26's Liquid Glass behind the bar.
                 SettingsSwitchRow("Liquid Glass command bar",
@@ -387,10 +383,8 @@ struct DesignCommandBarPage: View {
                                  detail: "Results listed as you type.",
                                  picture: { SettingsArt.commandBarResults },
                                  trailing: {
-                                     Picker(L10n.tr("Results"), selection: $store.settings.commandBarRows) {
-                                         ForEach(CommandBarRowWindow.rowChoices, id: \.self) { Text("\($0)").tag($0) }
-                                     }
-                                     .labelsHidden().fixedSize()
+                                     SettingsMenu("Results", selection: $store.settings.commandBarRows,
+                                                  values: Array(CommandBarRowWindow.rowChoices)) { "\($0)" }
                                  })
                 SettingsCardDivider()
                 // GitHub #307, not in Arc: ⌘T finds tabs in the window's space only.

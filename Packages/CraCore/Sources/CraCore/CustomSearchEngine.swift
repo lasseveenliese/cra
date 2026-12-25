@@ -33,8 +33,8 @@ public struct CustomSearchEngine: Codable, Equatable, Identifiable, Sendable {
 
         public var message: String {
             switch self {
-            case .noQuery: return "Put %s where the search words go, as in https://example.com/search?q=%s"
-            case .notAnAddress: return "Type a web address that starts with https:// or http://"
+            case .noQuery: return L10n.tr("Put %s where the search words go, as in https://example.com/search?q=%s")
+            case .notAnAddress: return L10n.tr("Type a web address that starts with https:// or http://")
             case .alreadyAdded(let name): return L10n.tr("“\(name)” has this address already.")
             case .noName: return L10n.tr("Type a name.")
             case .badKeyword: return L10n.tr("Type a keyword with no spaces and no slashes.")
@@ -171,5 +171,19 @@ extension AppSettings {
 
     public mutating func removeSearchEngine(_ id: UUID) {
         customSearchEngines.removeAll { $0.id == id }
+    }
+
+    /// Site shortcuts' pencil: the address `text` makes for the built-in site at `host`, or why not. The site's own
+    /// address is no change.
+    @discardableResult
+    public mutating func setSiteSearchAddress(_ text: String, forHost host: String) -> CustomSearchEngine.Problem? {
+        switch CustomSearchEngine.parse(text, existing: []) {
+        case .success(let engine):
+            let isDefault = SiteSearch.all.contains { $0.host == host && $0.url == engine.address }
+            siteSearchAddresses[host] = isDefault ? nil : engine.address
+            return nil
+        case .failure(let problem):
+            return problem
+        }
     }
 }

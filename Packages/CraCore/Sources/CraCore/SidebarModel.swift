@@ -121,11 +121,14 @@ public struct TabData: Codable, Equatable {
     /// The line under the tab's title in the sidebar. Arc 1.171 (TabCellState.subtitle) has only
     /// two: the host and port of a site in developer mode (GitHub #88), else a live folder pull
     /// request's author. A pinned tab that left its page shows Arc's slash, never its host (#139).
+    /// A plugin's live tab (a Jira issue's status, a feed item's author) shows its line while the
+    /// tab is on its item, whatever the host; a GitHub author also shows on the rest of github.com.
     public func sidebarSubtitle(developerMode: Bool) -> String? {
         if developerMode, let u = URL(string: url), let host = u.host?.replacingOccurrences(of: "www.", with: "") {
             return u.port.map { "\(host):\($0)" } ?? host
         }
-        if let liveSubtitle, URL(string: url)?.host == "github.com" { return liveSubtitle }
+        let onLiveItem = liveItemURL.map { LiveItemPage.shows(url, item: $0) } ?? false
+        if let liveSubtitle, onLiveItem || URL(string: url)?.host == "github.com" { return liveSubtitle }
         return nil
     }
 }
@@ -240,6 +243,10 @@ public struct SidebarItem: Identifiable, Codable, Equatable {
     /// group is only where it starts, and this takes it back to the folder that opens and closes. Saved only when true,
     /// so a Cra that predates it reads the folder as one that shows its first tab's logo.
     public var groupShowsFolder: Bool? = nil
+    /// The id of the extension that made the group with chrome.tabs.group (`EngineTabGroup`), whose icon the group shows
+    /// on Open folders on cards (`GroupIcon`). Saved only when set, so a Cra that predates it reads the folder as a plain
+    /// one; a copy the person makes with Duplicate has none.
+    public var groupMaker: String? = nil
     /// The title of the engine's error page, the failed page's host, while a tab shows it (ErrorPageTitle). The row
     /// shows it, as Arc's does. Never saved: sidebar.json keeps the title of the last page that loaded.
     public var errorPageTitle: String? = nil
@@ -262,7 +269,7 @@ public struct SidebarItem: Identifiable, Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, parentID, title, children, isUnread, createdAt, data, folderIcon, folderSymbol, folderSystemSymbol, folderEmoji,
              folderIconReplaces, liveFolder, pluginFolder, tabGroup, linkGroup, linkGroupSource, groupColor, tabColor, groupIconKey,
-             groupShowsFolder
+             groupShowsFolder, groupMaker
     }
 
     public init(from decoder: Decoder) throws {
@@ -289,6 +296,7 @@ public struct SidebarItem: Identifiable, Codable, Equatable {
         tabColor = try c.decodeIfPresent(String.self, forKey: .tabColor).flatMap(GroupColor.init(rawValue:))
         groupIconKey = try c.decodeIfPresent(String.self, forKey: .groupIconKey)
         groupShowsFolder = try c.decodeIfPresent(Bool.self, forKey: .groupShowsFolder)
+        groupMaker = try c.decodeIfPresent(String.self, forKey: .groupMaker)
     }
 
     /// A folder from a plugin with no GitHub or GitLab source of its own (Jira, an installed plugin)
@@ -316,6 +324,7 @@ public struct SidebarItem: Identifiable, Codable, Equatable {
         try c.encodeIfPresent(tabColor, forKey: .tabColor)
         try c.encodeIfPresent(groupIconKey, forKey: .groupIconKey)
         try c.encodeIfPresent(groupShowsFolder == true ? true : nil, forKey: .groupShowsFolder)
+        try c.encodeIfPresent(groupMaker, forKey: .groupMaker)
     }
 
     public var tab: TabData? {
@@ -421,6 +430,9 @@ public struct Space: Identifiable, Codable, Equatable {
     /// The Blank Window this space belongs to (Arc: a `standalone` sidebar container keyed by its
     /// window). Such a space is in no window's space list and goes when its window closes (BlankWindow).
     public var standaloneWindowID: UUID? = nil
+    /// GitHub #2589, not in Arc: the space a tab was dragged out of into this Blank Window, whose Favorites the window
+    /// can show (BlankWindow.shownFavorites). nil for a window that ⌃⌘N opened; missing from sidebar.json then.
+    public var tornOffFromSpaceID: UUID? = nil
     /// GitHub #306, not in Arc (one engine per profile there): the Chromium keyword of the engine
     /// the command bar searches in this space; nil searches the profile's default.
     public var searchEngine: String? = nil
@@ -530,11 +542,16 @@ public enum ArchiveReason: String, Codable {
 
 public struct ArchivedItem: Codable, Identifiable, Equatable {
     public var id: UUID { item.id }
+    /// The page a click on its row in the Library previews, as in Arc (#2320). nil: no page to show, so the click restores it.
+    public var previewURL: String? { item.tab.flatMap { $0.url.isEmpty || $0.url == "about:blank" ? nil : $0.url } }
     public var archivedAt: Date
     public var reason: ArchiveReason
     public var sourceSpaceID: UUID?
     public var wasPinned: Bool
     public var item: SidebarItem
+    /// Whether ⇧⌘T and ⌘Z bring it back: a tab, not a Little Window's page, which stays in Library ▸ Archived Tabs as in
+    /// Arc (#2320). It was never a tab, and closing one after a tab hid that tab from ⇧⌘T.
+    public var reopensAsLastClosed: Bool { fromLittleWindow != true }
     /// Closed from a Little Window (Arc: archive source `littleArc`); never
     /// had a place in the sidebar, so restoring puts it in the focused space.
     public var fromLittleWindow: Bool? = nil
@@ -564,54 +581,6 @@ public struct ArchivedItem: Codable, Identifiable, Equatable {
         self.sourceIndex = sourceIndex
         self.sourceProfile = sourceProfile
         self.clearBatchID = clearBatchID
-    }
-}
-
-/// Arc offers 12 hours to 30 days; 90 and 180 days are Cra's (#278).
-public enum AutoArchiveThreshold: String, Codable, CaseIterable, Identifiable {
-    case twelveHours, twentyFourHours, sevenDays, thirtyDays, ninetyDays, oneHundredEightyDays
-    public var id: String { rawValue }
-    public var seconds: TimeInterval {
-        switch self {
-        case .twelveHours: return 12 * 3600
-        case .twentyFourHours: return 24 * 3600
-        case .sevenDays: return 7 * 86400
-        case .thirtyDays: return 30 * 86400
-        case .ninetyDays: return 90 * 86400
-        case .oneHundredEightyDays: return 180 * 86400
-        }
-    }
-    public var label: String {
-        switch self {
-        case .twelveHours: return "12 hours"
-        case .twentyFourHours: return "24 hours"
-        case .sevenDays: return "7 days"
-        case .thirtyDays: return "30 days"
-        case .ninetyDays: return "90 days"
-        case .oneHundredEightyDays: return "180 days"
-        }
-    }
-
-    /// Cra 0.1.36 and older know Arc's four and set the whole settings.json aside as corrupt on
-    /// any other value, so a longer one is saved as 30 days with `AppSettings.autoArchiveDays`
-    /// beside it, which they ignore. A value from a newer Cra loads as the longest one this Cra
-    /// knows: a threshold only ever archives later than asked, never sooner.
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = Self(rawValue: raw) ?? Self.allCases.last!
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(longerThanArc ? Self.thirtyDays.rawValue : rawValue)
-    }
-
-    var longerThanArc: Bool { seconds > Self.thirtyDays.seconds }
-    var days: Int { Int(seconds / 86400) }
-
-    /// The shortest threshold that archives no sooner than `days`.
-    init(days: Int) {
-        self = Self.allCases.first { $0.seconds >= TimeInterval(days) * 86400 } ?? Self.allCases.last!
     }
 }
 
@@ -672,6 +641,9 @@ public struct AppSettings: Codable, Equatable {
     /// Settings ▸ Profiles' search engines, added with their address (CustomSearchEngine). For every profile: Cra's
     /// settings are one file.
     public var customSearchEngines: [CustomSearchEngine] = []
+    /// Settings ▸ Profiles ▸ Site shortcuts (Discussion #2190): the built-in sites whose address was changed, by the
+    /// site's host in `SiteSearch.all`, each with `%s` where the words go.
+    public var siteSearchAddresses: [String: String] = [:]
     public var newTabsAtTop: Bool = true
     /// Settings ▸ Tabs & Links ▸ New tabs ▸ "New folders at the top", Cra's own (GitHub #1649), off by default: New Folder
     /// puts its folder first in Pinned (`TabGroupEdits.newFolderIndex`). Off is Arc's: at the end of Pinned.
@@ -804,6 +776,8 @@ public struct AppSettings: Codable, Equatable {
     /// folder opens in a new tab (a ⌘-click, a middle click, a target=_blank link) opens in that folder, right below the
     /// tab it came from after the ones it opened before, not in Today (`LinkTabPlacement.inPinnedFolder`).
     public var linksStayInPinnedFolders: Bool = false
+    /// A plain click on a pinned tab opens its saved page in a fresh Today tab instead (#2420).
+    public var openPinnedTabsInToday: Bool = false
     /// Cra's own, not in Arc (GitHub #971, after Dia), off by default: an open folder and its rows sit on a rounded
     /// card, Dia's tab group card (`SidebarFolderCards`).
     public var folderCards: Bool = false
@@ -904,6 +878,11 @@ public struct AppSettings: Codable, Equatable {
     public var hasActiveBlockFilters: Bool {
         blockAdsAndTrackers || !customBlocklists.isEmpty || !(activePersonalFilters ?? "").isEmpty
     }
+    /// Settings ▸ Privacy ▸ Ad blocker: Cra's own lists, or uBlock Origin (UBlockOrigin). The lists' own settings stay as
+    /// they are, and pages on Safari's engine keep using them (AdBlocker.blocker(on:)).
+    public var adBlocker: AdBlocker = .cra
+    /// Whether Cra's lists filter pages on `engine`.
+    public func craBlocks(on engine: PageEngine) -> Bool { adBlocker.blocker(on: engine) == .cra && hasActiveBlockFilters }
     /// Dia's Tabs ▸ "Haptic feedback when reordering tabs" (tabReorderingHapticsEnabled).
     public var hapticFeedbackOnReorder: Bool = true
     /// GitHub #1392, not in Arc: the trackpad's ticks while a sideways swipe over the sidebar pages between spaces
@@ -942,8 +921,12 @@ public struct AppSettings: Codable, Equatable {
     /// saved (tabSleepEnabled, tabSleep) must not turn this off on update.
     public var tabSleepTimerEnabled: Bool = true
     public var tabSleepAfter: TabSleepThreshold = .fourHours
-    /// Tabs ▸ "Force tabs out of memory when the Mac is short of memory" (GitHub #153), off like Arc.
+    /// Settings ▸ Memory ▸ "Free memory when the Mac runs short", at "Running low" (GitHub #153): from macOS's first
+    /// warning on. Off like Arc.
     public var tabSleepOnMemoryPressure: Bool = false
+    /// The same row at "Critically low": only once macOS calls the shortage critical. On by default, unlike Arc
+    /// (Victor, 22 Dec 2026): memory follows the loaded tabs, and none slept while macOS was out of it.
+    public var tabSleepAtCriticalMemory: Bool = true
     /// GitHub #1311: pages are translated by Chromium's Google Translate instead of on the Mac (OnDeviceTranslation).
     /// Off by default, so page text stays on the Mac.
     public var translateWithGoogle: Bool = false
@@ -961,6 +944,9 @@ public struct AppSettings: Codable, Equatable {
     public var websiteAppearance: WebsiteAppearance = .automatic
     /// Arc's Settings ▸ Advanced "Play Arc sound effects" (the capture shutter), on by default.
     public var soundEffects: Bool = true
+    /// Settings ▸ System ▸ Environment "Show launch animation" (#2347): the light band that rises up the window as Cra
+    /// starts. On by default, as in #2207; off, the shimmer never plays, even after an update. Reduce Motion also stops it.
+    public var showLaunchAnimation: Bool = true
     /// Arc's Library ▸ Media: off until "Show Media" is pressed (reading Desktop and Documents
     /// asks macOS for access), then the folders the Library button's "Show media" menu ticks.
     public var mediaLibraryEnabled: Bool = false
@@ -977,6 +963,9 @@ public struct AppSettings: Codable, Equatable {
     /// Settings ▸ Advanced "When opening Cra, start on a new tab" (X DM 7 Nov 2026, not in Arc): off,
     /// Cra opens on the tab in use last, as Arc does (LaunchStart).
     public var startOnNewTab: Bool = false
+    /// Settings ▸ General ▸ "Language" (#2539, not in Arc): the code of the language Cra's own text is in ("en", "tr"),
+    /// nil for the Mac's. Read at launch before the rest (`L10nLaunch.chosen`), so a change waits for a restart.
+    public var language: String?
     /// Settings ▸ Tabs ▸ "New tab opens" (Victor, 4 Dec 2026, after Dia; not in Arc): ⌘T opens Arc's command bar over
     /// the page, or a New Tab that shows the home page (HomePage). The command bar by default, as in Arc. Only Home Page shows
     /// the page, then also in a window with no tab; Command Bar leaves Arc's blank card (Victor, 12 Dec 2026).
@@ -996,6 +985,9 @@ public struct AppSettings: Codable, Equatable {
     public var allowAppleEventsJavaScript: Bool = false
     /// Arc's Settings ▸ Advanced "Allow window dragging from the top of webpages" (PageTopDrag), on by default.
     public var pageTopWindowDrag: Bool = true
+    /// GitHub #2437, not in Arc: turning this on stops dragging the sidebar's empty space from moving the window.
+    /// Off by default, since Arc moves the window there. The sidebar's top strip and the toolbar still move it.
+    public var disableSidebarEmptyWindowDrag: Bool = false
     /// Arc's Settings ▸ Advanced "Enable Boosts on websites you visit", on by default.
     public var boostsEnabled: Bool = true
     /// Arc's Settings ▸ General ▸ Previews: hovering a Gmail favorite shows its unread mail.
@@ -1081,6 +1073,13 @@ public struct AppSettings: Codable, Equatable {
     /// GitHub #457): while Tab's site search is on, the bar takes the site's colour
     /// (`ScopedSearchFill`). Off, the bar stays Arc's: the site only in the pill and a one-second wash.
     public var commandBarSiteColor: Bool = false
+    /// Settings ▸ Design ▸ Command bar ▸ "Past searches in site search" (GitHub #2478), on as in Arc: while Tab's site
+    /// search is on, the searches made on that site before complete what is typed and are listed (`SiteSearchHistory`).
+    /// Off, only the typed search is listed.
+    public var siteSearchHistory: Bool = true
+    /// Cra 1.0.4 saved `siteSearchHistory` off for everyone while it was off by default; settings without this mark turn
+    /// it on once.
+    public var siteSearchHistoryDefaultMigrated: Bool = true
     /// Settings ▸ Design ▸ Command bar ▸ "Liquid Glass command bar" (Discussion #2011, not in Arc, whose bar is a
     /// frosted panel): the ⌘T bar is drawn in macOS 26's Liquid Glass, its tint thinned so the glass shows
     /// (`commandBarGlass`, CommandBarTones.glassPanel). Off by default.
@@ -1109,6 +1108,9 @@ public struct AppSettings: Codable, Equatable {
     /// GitHub #154: the spaces of one profile show one set of favorites, as Arc's do (a topApps
     /// container per profile). Off by default: Cra keeps favorites per space (FavoritesSharing).
     public var sharedFavorites: Bool = false
+    /// GitHub #2589, not in Arc: a window made by dragging a tab out shows the Favorites of the space the tab came from
+    /// (BlankWindow.shownFavorites). Off by default: Arc's has none.
+    public var favoritesInDraggedOutWindows: Bool = false
     /// GitHub #24, not in Arc: the page fills the window with no margin and no rounded
     /// card, like a traditional browser. Off by default.
     public var edgeToEdgeContent: Bool = false
@@ -1245,6 +1247,11 @@ public struct AppSettings: Codable, Equatable {
     /// Arc Max's Tidy Tab Titles (renamePinnedTabsEnabled): a tab you pin gets a shorter name from the
     /// Mac's Apple Intelligence model. Off by default: it renames, where Tidy waits for a click.
     public var tidyTabTitles: Bool = false
+    /// Settings ▸ Max ▸ "Responsive tab titles", Cra's own, not in Arc (after Dia's demo): a tab title that doesn't fit its
+    /// sidebar row shows a shorter one that the Mac's Apple Intelligence model writes for the row's width
+    /// (`ResponsiveTitle`). Off by default, as Max's other features that change the sidebar are; with it off, no title
+    /// changes and the model is never asked.
+    public var responsiveTabTitles: Bool = false
     /// Arc Max's Tidy Downloads (renameDownloadsEnabled): a finished download gets a readable name from
     /// the Mac's Apple Intelligence model. Off by default, like Arc Max.
     public var tidyDownloads: Bool = false
@@ -1288,6 +1295,11 @@ public struct AppSettings: Codable, Equatable {
     /// here archives as Default does (`autoArchive(profileID:)`). Strings, so a name from a newer Cra
     /// can't fail the file.
     public var profileAutoArchive: [String: String] = [:]
+    /// Each profile's "Ask to clean up tabs" (CleanUpTabsAsk), by DownloadLocation.key(profileID:): a profile that isn't
+    /// here asks never. Strings, so a name from a newer Cra can't fail the file.
+    public var askToCleanUpTabs: [String: String] = [:]
+    /// The sidebar's card for old tabs (OldTabsCard), by Space id: when it was last answered there, and whether Not Now was.
+    public var oldTabsCardAnswers: [String: OldTabsCard.Answered] = [:]
     /// Settings ▸ Privacy ▸ "Send anonymous data to Cra" (Discussion #1282): off, Cra itself sends
     /// nothing, whatever the two settings below say: no daily check-in, no usage stats, no crash
     /// report (AppSettings.sendsCheckIn, sendsUsageStats, crashReportsInEffect). On by default.
@@ -1369,6 +1381,12 @@ public struct AppSettings: Codable, Equatable {
     /// Whether leaving a video tab on this page's site opens Picture in Picture.
     public func allowsAutoPictureInPicture(url: String) -> Bool {
         AppSettings.siteKey(for: url).flatMap { autoPictureInPictureSites[$0] } ?? autoPictureInPicture
+    }
+    /// Whether the Site Control Center has the switch on this page: Arc's is only on https pages (#2320). A site with a
+    /// choice of its own has it on http too, since the switch is what takes that choice back.
+    public func showsAutoPictureInPicture(url: String) -> Bool {
+        guard let k = AppSettings.siteKey(for: url) else { return false }
+        return URL(string: url)?.scheme?.lowercased() == "https" || autoPictureInPictureSites[k] != nil
     }
     /// The Site Control Center's switch: flips this site only. A site switched back to the setting
     /// for every site follows that setting again.
@@ -1514,6 +1532,7 @@ extension AppSettings {
         autoArchiveDays = autoArchive.longerThanArc ? autoArchive.days : nil
         searchEngine = (try? c.decodeIfPresent(SearchEngine.self, forKey: .searchEngine)) ?? .google
         customSearchEngines = (try? c.decodeIfPresent([CustomSearchEngine].self, forKey: .customSearchEngines)) ?? []
+        siteSearchAddresses = (try? c.decodeIfPresent([String: String].self, forKey: .siteSearchAddresses)) ?? [:]
         newTabsAtTop = try c.decodeIfPresent(Bool.self, forKey: .newTabsAtTop) ?? true
         newFoldersAtTop = try c.decodeIfPresent(Bool.self, forKey: .newFoldersAtTop) ?? false
         if try c.decodeIfPresent(Bool.self, forKey: .newTabButtonDefaultMigrated) == true {
@@ -1589,6 +1608,7 @@ extension AppSettings {
         groupCommandClickedLinks = try c.decodeIfPresent(Bool.self, forKey: .groupCommandClickedLinks) ?? false
         optionShiftClickOpensTabInGroup = try c.decodeIfPresent(Bool.self, forKey: .optionShiftClickOpensTabInGroup) ?? false
         linksStayInPinnedFolders = try c.decodeIfPresent(Bool.self, forKey: .linksStayInPinnedFolders) ?? false
+        openPinnedTabsInToday = try c.decodeIfPresent(Bool.self, forKey: .openPinnedTabsInToday) ?? false
         folderCards = try c.decodeIfPresent(Bool.self, forKey: .folderCards) ?? false
         tabColors = try c.decodeIfPresent(Bool.self, forKey: .tabColors) ?? false
         manualTabHeaders = try c.decodeIfPresent(Bool.self, forKey: .manualTabHeaders) ?? false
@@ -1620,12 +1640,15 @@ extension AppSettings {
         tabSleepTimerEnabled = try c.decodeIfPresent(Bool.self, forKey: .tabSleepTimerEnabled) ?? true
         tabSleepAfter = (try? c.decodeIfPresent(TabSleepThreshold.self, forKey: .tabSleepAfter)) ?? .fourHours
         tabSleepOnMemoryPressure = try c.decodeIfPresent(Bool.self, forKey: .tabSleepOnMemoryPressure) ?? false
+        tabSleepAtCriticalMemory = (try? c.decodeIfPresent(Bool.self, forKey: .tabSleepAtCriticalMemory)) ?? true
         translateWithGoogle = (try? c.decodeIfPresent(Bool.self, forKey: .translateWithGoogle)) ?? false
+        adBlocker = (try? c.decodeIfPresent(AdBlocker.self, forKey: .adBlocker)) ?? .cra
         keepActiveSites = (try? c.decodeIfPresent([KeepActiveSite].self, forKey: .keepActiveSites)) ?? []
         httpsOnly = try c.decodeIfPresent(Bool.self, forKey: .httpsOnly) ?? false
         fingerprintingProtection = try c.decodeIfPresent(Bool.self, forKey: .fingerprintingProtection) ?? false
         websiteAppearance = (try? c.decodeIfPresent(WebsiteAppearance.self, forKey: .websiteAppearance)) ?? .automatic
         soundEffects = try c.decodeIfPresent(Bool.self, forKey: .soundEffects) ?? true
+        showLaunchAnimation = try c.decodeIfPresent(Bool.self, forKey: .showLaunchAnimation) ?? true
         mediaLibraryEnabled = try c.decodeIfPresent(Bool.self, forKey: .mediaLibraryEnabled) ?? false
         tabContainersEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .tabContainersEnabled)) ?? true
         mediaFolders = (try? c.decodeIfPresent([MediaLibrary.Folder].self, forKey: .mediaFolders)) ?? MediaLibrary.Folder.allCases
@@ -1633,6 +1656,7 @@ extension AppSettings {
         littleWindowArchiveAfter = (try? c.decodeIfPresent(LittleWindowArchive.self, forKey: .littleWindowArchiveAfter)) ?? .sixHours
         restoreWindows = try c.decodeIfPresent(Bool.self, forKey: .restoreWindows) ?? true
         startOnNewTab = try c.decodeIfPresent(Bool.self, forKey: .startOnNewTab) ?? false
+        language = try? c.decodeIfPresent(String.self, forKey: .language)
         newTabOpens = (try? c.decodeIfPresent(NewTabOpens.self, forKey: .newTabOpens)) ?? .commandBar
         newTabPageAddress = (try? c.decodeIfPresent(String.self, forKey: .newTabPageAddress)) ?? ""
         homeHiddenSites = (try? c.decodeIfPresent([String].self, forKey: .homeHiddenSites)) ?? []
@@ -1641,6 +1665,7 @@ extension AppSettings {
         blockCookieBanners = try c.decodeIfPresent(Bool.self, forKey: .blockCookieBanners) ?? false
         allowAppleEventsJavaScript = try c.decodeIfPresent(Bool.self, forKey: .allowAppleEventsJavaScript) ?? false
         pageTopWindowDrag = try c.decodeIfPresent(Bool.self, forKey: .pageTopWindowDrag) ?? true
+        disableSidebarEmptyWindowDrag = try c.decodeIfPresent(Bool.self, forKey: .disableSidebarEmptyWindowDrag) ?? false
         boostsEnabled = try c.decodeIfPresent(Bool.self, forKey: .boostsEnabled) ?? true
         favoritePreviews = try c.decodeIfPresent(Bool.self, forKey: .favoritePreviews) ?? true
         recentPagesPreviews = try c.decodeIfPresent(Bool.self, forKey: .recentPagesPreviews) ?? true
@@ -1672,6 +1697,9 @@ extension AppSettings {
         renamedPinnedTabsShowPage = try c.decodeIfPresent(Bool.self, forKey: .renamedPinnedTabsShowPage) ?? false
         showLoadedTabsInClosedFolders = try c.decodeIfPresent(Bool.self, forKey: .showLoadedTabsInClosedFolders) ?? false
         commandBarSiteColor = try c.decodeIfPresent(Bool.self, forKey: .commandBarSiteColor) ?? false
+        if try c.decodeIfPresent(Bool.self, forKey: .siteSearchHistoryDefaultMigrated) == true {
+            siteSearchHistory = try c.decodeIfPresent(Bool.self, forKey: .siteSearchHistory) ?? true
+        }
         liquidGlassCommandBar = try c.decodeIfPresent(Bool.self, forKey: .liquidGlassCommandBar) ?? false
         editAddressInPlace = try c.decodeIfPresent(Bool.self, forKey: .editAddressInPlace) ?? false
         suggestionsUnderToolbarAddress = try c.decodeIfPresent(Bool.self, forKey: .suggestionsUnderToolbarAddress) ?? false
@@ -1679,6 +1707,7 @@ extension AppSettings {
         showSpaceHeaderOnSingleSpace = try c.decodeIfPresent(Bool.self, forKey: .showSpaceHeaderOnSingleSpace) ?? true
         showSpaceHeader = (try? c.decodeIfPresent(Bool.self, forKey: .showSpaceHeader)) ?? true
         sharedFavorites = try c.decodeIfPresent(Bool.self, forKey: .sharedFavorites) ?? false
+        favoritesInDraggedOutWindows = (try? c.decodeIfPresent(Bool.self, forKey: .favoritesInDraggedOutWindows)) ?? false
         edgeToEdgeContent = try c.decodeIfPresent(Bool.self, forKey: .edgeToEdgeContent) ?? false
         edgeToEdgeRoundedCorners = try c.decodeIfPresent(Bool.self, forKey: .edgeToEdgeRoundedCorners) ?? false
         pageMargin = (try? c.decodeIfPresent(Double.self, forKey: .pageMargin)) ?? PageMargin.arc
@@ -1717,6 +1746,7 @@ extension AppSettings {
         perfHidesSiteNames = try c.decodeIfPresent(Bool.self, forKey: .perfHidesSiteNames) ?? false
         tidyTabs = try c.decodeIfPresent(Bool.self, forKey: .tidyTabs) ?? true
         tidyTabTitles = try c.decodeIfPresent(Bool.self, forKey: .tidyTabTitles) ?? false
+        responsiveTabTitles = try c.decodeIfPresent(Bool.self, forKey: .responsiveTabTitles) ?? false
         tidyDownloads = try c.decodeIfPresent(Bool.self, forKey: .tidyDownloads) ?? false
         tidyGroupNames = try c.decodeIfPresent(Bool.self, forKey: .tidyGroupNames) ?? false
         groupAutoColor = try c.decodeIfPresent(Bool.self, forKey: .groupAutoColor) ?? false
@@ -1729,6 +1759,8 @@ extension AppSettings {
         downloadLocations = (try? c.decodeIfPresent([String: DownloadLocation].self, forKey: .downloadLocations)) ?? [:]
         newDocumentApps = NewDocumentApp.decodeMap(try? c.decodeIfPresent([String: String].self, forKey: .newDocumentApps))
         profileAutoArchive = (try? c.decodeIfPresent([String: String].self, forKey: .profileAutoArchive)) ?? [:]
+        askToCleanUpTabs = (try? c.decodeIfPresent([String: String].self, forKey: .askToCleanUpTabs)) ?? [:]
+        oldTabsCardAnswers = (try? c.decodeIfPresent([String: OldTabsCard.Answered].self, forKey: .oldTabsCardAnswers)) ?? [:]
         sendAnonymousData = try c.decodeIfPresent(Bool.self, forKey: .sendAnonymousData) ?? true
         shareUsageStats = try c.decodeIfPresent(Bool.self, forKey: .shareUsageStats) ?? false
         crashReports = (try? c.decodeIfPresent(CrashReportChoice.self, forKey: .crashReports)) ?? .ask
@@ -1812,6 +1844,7 @@ extension Space {
         iconImage = try c.decodeIfPresent(Data.self, forKey: .iconImage).flatMap { $0.count <= Space.maxIconImageBytes ? $0 : nil }
         iconImageTinted = try c.decodeIfPresent(Bool.self, forKey: .iconImageTinted)
         standaloneWindowID = try c.decodeIfPresent(UUID.self, forKey: .standaloneWindowID)
+        tornOffFromSpaceID = try? c.decodeIfPresent(UUID.self, forKey: .tornOffFromSpaceID)
         searchEngine = try c.decodeIfPresent(String.self, forKey: .searchEngine)
         // Not one Cra wrote (a hand edit): no picture, and the rest of the sidebar loads.
         homeBackground = (try? c.decodeIfPresent(HomeBackground.self, forKey: .homeBackground)) ?? nil
@@ -1875,6 +1908,16 @@ public enum WebsiteAppearance: String, Codable, CaseIterable, Sendable {
         case "light": return .light
         case "dark": return .dark
         default: return .automatic
+        }
+    }
+
+    /// The menu and command bar action that chooses it, as keybindings.json saves it: the same in every language. It was
+    /// built from `title`, so a translated Cra's View ▸ Appearance items did nothing (PR #2390).
+    public var actionID: String {
+        switch self {
+        case .automatic: "appearanceAutomatic"
+        case .light: "appearanceLight"
+        case .dark: "appearanceDark"
         }
     }
 

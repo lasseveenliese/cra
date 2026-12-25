@@ -25,6 +25,29 @@ struct ItemTableTests {
         #expect(fired.value)
     }
 
+    /// A session's closed tabs each left their counter behind.
+    @Test func aRemovedItemsCounterGoesWithIt() {
+        let table = ItemTable()
+        for i in 0..<50 {
+            let tab = SidebarItem.tab("https://\(i).test", parent: nil)
+            table[tab.id] = tab
+            _ = table[tab.id]
+            let fired = Fired()
+            _ = withObservationTracking { table[tab.id] } onChange: { fired.value = true }
+            table[tab.id] = nil
+            #expect(fired.value, "its readers are told")
+        }
+        #expect(table.signalCount == 0)
+        // One brought back (⇧⌘T) is followed again.
+        let back = SidebarItem.tab("https://back.test", parent: nil)
+        table[back.id] = back
+        table[back.id] = nil
+        let fired = Fired()
+        _ = withObservationTracking { table[back.id] } onChange: { fired.value = true }
+        table[back.id] = back
+        #expect(fired.value)
+    }
+
     /// Sync encodes the sidebar again only when this count moved (#615): every write that changes an
     /// item moves it, a write of the same value doesn't, and reading it is observed by nothing.
     @Test(.bug("https://github.com/crabrowser/cra/issues/615"))
@@ -108,5 +131,45 @@ struct ItemTableTests {
                                         createdAt: folder.createdAt, data: folder.data)
         #expect(table.tabCount == 1, "a tab turned folder stops counting")
         #expect(table.tabCount == table.values.filter(\.isTab).count)
+    }
+
+    /// Empty tab groups are tracked incrementally so SidebarStore.pruneEmptyGroups() avoids scanning every space's Today list.
+    @Test func emptyTabGroupIDsFollowWrites() {
+        let table = ItemTable()
+        var group = SidebarItem.tabGroup("Reading", parent: nil)
+        let folder = SidebarItem.folder("Plain", parent: nil)
+        let tab = SidebarItem.tab("https://example.com", parent: group.id)
+
+        table[folder.id] = folder
+        table[tab.id] = tab
+        #expect(table.emptyTabGroupIDs.isEmpty, "plain folders and tabs are not tracked")
+
+        table[group.id] = group
+        #expect(table.emptyTabGroupIDs == [group.id])
+
+        // Reading emptyTabGroupIDs must not register observation dependencies.
+        let fired = Fired()
+        withObservationTracking { _ = table.emptyTabGroupIDs } onChange: { fired.value = true }
+        group.children = [tab.id]
+        table[group.id] = group
+        #expect(!fired.value)
+        #expect(table.emptyTabGroupIDs.isEmpty, "non-empty tab group leaves emptyTabGroupIDs")
+
+        // Emptying it again tracks it again.
+        group.children = []
+        table[group.id] = group
+        #expect(table.emptyTabGroupIDs == [group.id])
+
+        // Turning a tab group into a plain folder removes it.
+        group.tabGroup = nil
+        table[group.id] = group
+        #expect(table.emptyTabGroupIDs.isEmpty)
+
+        // Turning it back into an empty tab group tracks it, and deleting removes it.
+        group.tabGroup = true
+        table[group.id] = group
+        #expect(table.emptyTabGroupIDs == [group.id])
+        table[group.id] = nil
+        #expect(table.emptyTabGroupIDs.isEmpty)
     }
 }

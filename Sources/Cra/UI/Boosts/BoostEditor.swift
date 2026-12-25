@@ -14,6 +14,9 @@ final class BoostEditorController {
     static let shared = BoostEditorController()
     private var panel: NSPanel?
     private var model: BoostEditorModel?
+    private(set) var tools: BoostPageTools?
+    /// The Peek that takes the editor with it when it closes.
+    private weak var owner: NSWindow?
 
     /// What the editor does to the page beside it.
     struct PageActions {
@@ -24,12 +27,15 @@ final class BoostEditorController {
         var toggleDevTools: () -> Void
         var devToolsOpen: () -> Bool
         var reload: () -> Void
+        var toast: (String) -> Void
     }
 
-    func open(_ boost: Boost, over window: NSWindow, page: PageActions) {
+    /// `card`: a Peek's card on screen. Arc 1.178 puts the editor 37 pt right of it, at the height it has beside a tab.
+    func open(_ boost: Boost, over window: NSWindow, beside card: NSRect? = nil, owner: NSWindow? = nil, tools: BoostPageTools) {
         // Opening the same Boost again (after a drag) isn't closing it.
         close(finished: model?.boost.id != boost.id)
         let m = BoostEditorModel(boost: boost, isNew: BoostStore.shared.isFresh(boost.id))
+        let page = tools.actions
         m.page = page
         m.devToolsOpen = page.devToolsOpen()
         m.onClose = { [weak self] in self?.close() }
@@ -46,11 +52,20 @@ final class BoostEditorController {
         host.sizingOptions = []
         p.contentView = host
         let f = window.frame
-        p.setFrame(NSRect(x: f.maxX - 10 - 183, y: f.maxY - 215 - 588, width: 183, height: 588), display: false)
+        var x = f.maxX - 10 - 183
+        if let card {
+            x = card.maxX + 37
+            // A card that nearly fills the screen leaves no room to its right.
+            if let screen = (window.screen ?? NSScreen.main)?.visibleFrame { x = min(x, screen.maxX - 183) }
+        }
+        p.setFrame(NSRect(x: x, y: f.maxY - 215 - 588, width: 183, height: 588), display: false)
         window.addChildWindow(p, ordered: .above)
         p.orderFront(nil)
         panel = p
         model = m
+        self.tools = tools
+        self.owner = owner
+        BoostStore.shared.editorOpened(boost.id)
         growIn(p, host)
     }
 
@@ -99,8 +114,8 @@ final class BoostEditorController {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03 * Double(steps.count) + 0.3) { [weak self] in
             let moved = "\(Int((panel.frame.minX - before.minX).rounded())),\(Int((before.maxY - panel.frame.maxY).rounded()))"
-            guard let self, let boost = self.model?.boost, let page = self.model?.page else { return CraLog.note("boost drag \(Int(x)),\(Int(y)): moved \(moved)") }
-            self.open(boost, over: parent, page: page)
+            guard let self, let boost = self.model?.boost, let tools = self.tools else { return CraLog.note("boost drag \(Int(x)),\(Int(y)): moved \(moved)") }
+            self.open(boost, over: parent, owner: self.owner, tools: tools)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 let f = self?.panel?.frame ?? .zero, w = parent.frame
                 CraLog.note("boost drag \(Int(x)),\(Int(y)): moved \(moved) reopened at \(Int(w.maxX - f.maxX)),\(Int(w.maxY - f.maxY))")
@@ -156,10 +171,22 @@ final class BoostEditorController {
         if let panel { panel.parent?.removeChildWindow(panel); panel.orderOut(nil) }
         panel = nil
         model = nil
+        tools = nil
+        owner = nil
         panelDrag = nil
     }
 
     var isOpen: Bool { panel != nil }
+
+    /// Closes the editor with its window, or Zap would keep running on a page that's gone.
+    func windowClosing(_ window: NSWindow) {
+        if owner === window || panel?.parent === window { close() }
+    }
+
+    // For scenarios.
+    var parentWindow: NSWindow? { panel?.parent }
+    var ownerWindow: NSWindow? { owner }
+    var panelFrame: NSRect? { panel?.frame }
 
     /// cra://debug?boostType=<text>: the Code panel's editor clicked and typed into the way a person
     /// does it: a click, then text sent to whatever has the keyboard (#478: the panel never took it, so
@@ -206,6 +233,13 @@ final class BoostEditorController {
     /// cra://debug?boostHeader=<name>: the boost renamed to <name>, then where the header's Done and Undo
     /// buttons sit, from the panel's left and right edges (negative: pushed out of the panel). Logs
     /// "boost header: done=<x> undo=<x>". A long name pushed both out, so neither could be clicked.
+    /// cra://debug?boostSizeClick=<label>[&shuffle=1]: a click on Size, or Shuffle, then what the button says.
+    func debugSizeClick(_ label: String, shuffle: Bool) {
+        guard let model else { return CraLog.note("boost size \(label): no editor") }
+        if shuffle { model.shuffle() } else { model.setSize { $0.cycleSize() } }
+        CraLog.note("boost size \(label): \(BoostEditorModel.sizeLabel(model.boost.textScale))")
+    }
+
     func debugHeader(name: String) {
         guard let model else { return CraLog.note("boost header: no editor") }
         if model.showingCode { model.setCode(false) }
@@ -274,7 +308,7 @@ final class BoostEditorController {
 @MainActor
 @Observable
 final class BoostEditorModel {
-    var boost: Boost { didSet { if boost != oldValue { BoostStore.shared.update(boost) } } }
+    var boost: Boost { didSet { if boost != oldValue { BoostStore.shared.edit(boost) } } }
     var history = BoostHistory()
     var showingCode = false
     var codeIsJS = false
@@ -289,7 +323,7 @@ final class BoostEditorModel {
     /// A drag on the panel's header or background (no control under it) moves the panel, as Arc's (#1045): the
     /// press and the pointer now in the panel's top-left coordinates, `nil` when the drag ends.
     @ObservationIgnored var onDragPanel: ((from: CGPoint, to: CGPoint)?) -> Void = { _ in }
-    @ObservationIgnored var page = BoostEditorController.PageActions(zap: { _ in }, dim: { _ in }, pick: { _ in }, toggleDevTools: {}, devToolsOpen: { false }, reload: {})
+    @ObservationIgnored var page = BoostEditorController.PageActions(zap: { _ in }, dim: { _ in }, pick: { _ in }, toggleDevTools: {}, devToolsOpen: { false }, reload: {}, toast: { _ in })
     @ObservationIgnored var onClose: () -> Void = {}
     @ObservationIgnored var onWidth: (CGFloat) -> Void = { _ in }
 
@@ -314,10 +348,20 @@ final class BoostEditorModel {
         boost = b
     }
 
+    /// Size zooms the page's site, and says so as ⌘+ does (#2320).
+    func setSize(_ edit: (inout Boost) -> Void) {
+        change(edit)
+        page.toast(Self.sizeLabel(boost.textScale))
+    }
+
+    static func sizeLabel(_ size: Double) -> String { PageZoomSteps.label(level: PageZoomSteps.level(factor: size)) }
+
     func undo() { if let last = history.popLast() { boost = last } }
 
     func shuffle() {
+        let size = boost.textScale
         change { $0.shuffleAppearance() }
+        if boost.textScale != size { page.toast(Self.sizeLabel(boost.textScale)) }
     }
 
     func resetAll() {
@@ -444,7 +488,8 @@ private struct BoostEditorView: View {
     }
 
     private var boostHeader: some View {
-        HStack(spacing: 0) {
+        let titleShape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        return HStack(spacing: 0) {
             Button { model.onClose() } label: {
                 Image(systemName: "xmark.circle.fill").font(BoostStyle.headerSymbol)
                     .foregroundStyle(BoostStyle.color(overClose ? BoostEditorLook.doneHover : BoostEditorLook.done))
@@ -477,12 +522,16 @@ private struct BoostEditorView: View {
                     Text(model.boost.name).font(.system(size: 13, weight: .medium)).foregroundStyle(Color(white: 0.145)).lineLimit(1)
                     Image(systemName: "chevron.down").font(.system(size: 13, weight: .medium)).foregroundStyle(BoostStyle.secondary)
                 }
+                .padding(4)
+                .contentShape(titleShape)
             }
             .menuStyle(.button).buttonStyle(BoostHeaderStyle()).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
-            .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+            .background(titleShape
                 .fill(overTitle ? BoostStyle.color(BoostEditorLook.buttonHover) : .clear)
-                .padding(-4).allowsHitTesting(false))
+                .allowsHitTesting(false))
             .onHover { overTitle = $0 }
+            // The 4 pt round the name take clicks but no room: a name keeps the 103 pt between Done and Undo.
+            .padding(-4)
             Spacer(minLength: 0)
             Button { model.undo() } label: {
                 Image(systemName: "arrow.counterclockwise").font(BoostStyle.headerSymbol).frame(width: 40, height: 40)
@@ -519,14 +568,14 @@ private struct BoostEditorView: View {
             }
             fonts
             HStack(spacing: 8) {
-                Button { model.change { $0.cycleSize() } } label: {
+                Button { model.setSize { $0.cycleSize() } } label: {
                     let scale = model.boost.textScale
-                    cycleLabel(scale == 1 ? L10n.tr("Size") : "\(Int((scale * 100).rounded())) %", color: BoostStyle.sizeColor(scale))
+                    cycleLabel(scale == 1 ? L10n.tr("Size") : BoostEditorModel.sizeLabel(scale), color: BoostStyle.sizeColor(scale))
                 }
                 .buttonStyle(.plain).help(L10n.tr("Change text size")).accessibilityLabel(L10n.tr("Size"))
                 .contextMenu {
                     ForEach([0.8, 0.9, 1, 1.1, 1.25, 1.5], id: \.self) { s in
-                        Button(s == 1 ? L10n.tr("Original") : "\(Int(s * 100)) %") { model.change { $0.textScale = s } }
+                        Button(s == 1 ? L10n.tr("Original") : BoostEditorModel.sizeLabel(s)) { model.setSize { $0.textScale = s } }
                     }
                 }
                 Button { model.change { $0.cycleCase() } } label: {

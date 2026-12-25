@@ -200,7 +200,7 @@ struct SiteSettingsView: View {
         NavigationStack {
             List {
                 let rows = SiteOptionRows(model: model, global: model.host == nil)
-                Section((model.host ?? "all sites").uppercased() + " SETTINGS") { rows.blockers }.settingsRow()
+                Section(MobileSettings.siteHeader(host: model.host)) { rows.blockers }.settingsRow()
                 Section { rows.behaviour }.settingsRow()
                 Section {
                     NavigationLink { AppSettingsList(model: model).toolbarRole(.editor) } label: {
@@ -247,8 +247,8 @@ struct AppSettingsList: View {
         List {
             Section {
                 HStack(spacing: 10) {
-                    capsule("Downloads", symbol: "folder", id: "settings-downloads") { model.showDownloads() }
-                    capsule("Archive", symbol: "archivebox", id: "settings-archive") { model.showArchive() }
+                    capsule(L10n.tr("Downloads"), symbol: "folder", id: "settings-downloads") { model.showDownloads() }
+                    capsule(L10n.tr("Archive"), symbol: "archivebox", id: "settings-archive") { model.showArchive() }
                 }
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
@@ -298,7 +298,7 @@ struct AppSettingsList: View {
                     }
                     .accessibilityIdentifier("setting-kagi-link")
                 }
-                ValueRow(label: SettingLabel(title: "Languages", symbol: "character.bubble.fill", color: .green),
+                ValueRow(label: SettingLabel(title: L10n.tr("Languages"), symbol: "character.bubble.fill", color: .green),
                          selection: model.binding(\.answerLanguage),
                          options: [nil] + MobileLanguages.codes.map(Optional.some),
                          title: { code in code.map { Locale.current.localizedString(forLanguageCode: $0)?.capitalized ?? $0 } ?? L10n.tr("Same as iPhone") })
@@ -346,7 +346,7 @@ struct AppSettingsList: View {
                         .accessibilityIdentifier("setting-duo-layout")
                 }
                 ValueRow(label: SettingLabel(title: L10n.tr("Archive Inactive Tabs"), symbol: "archivebox.fill", color: .purple),
-                         selection: model.binding(\.archiveAfter), options: MobileArchiveAfter.allCases, title: \.settingValue)
+                         selection: model.binding(\.archiveAfter), options: AutoArchiveChoice.all, title: \.settingValue)
                     .accessibilityIdentifier("setting-archive-after")
                 ValueRow(label: SettingLabel(title: L10n.tr("Open App Links in..."), symbol: "arrow.up.forward.square", color: .blue),
                          selection: model.binding(\.openAppLinksIn), options: MobileAppLinks.allCases, title: \.label)
@@ -371,7 +371,7 @@ struct AppSettingsList: View {
                 Button { model.shareCra(shareFrame) } label: {
                     HStack(spacing: 14) {
                         Image(systemName: "gift.fill").font(.system(size: 19, weight: .semibold))
-                        Text(L10n.tr("Share Cra with a friend")).font(.body.weight(.semibold))
+                        Text(L10n.tr("Share Cra with a friend")).font(.body.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6)
                         Spacer()
                     }
                     .foregroundStyle(.white)
@@ -451,7 +451,10 @@ struct AppSettingsList: View {
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .font(.system(size: 17, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
                 .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity)
                 .frame(height: 41)
                 .background(Color.primary.opacity(0.09), in: Capsule())
@@ -522,7 +525,7 @@ struct BlockListsView: View {
                 }
                 .accessibilityIdentifier("block-lists-add")
             } footer: {
-                Text(L10n.tr("Add a list to block more, like ads in your country. Cra uses hosts files, domain lists and Adblock Plus lists such as EasyList, with their path and element-hiding rules, where Block Ads is on, and fetches each list again every day. Rules the iPhone’s blocker can’t run, like scriptlets, are left out and counted."))
+                Text(L10n.tr("Add a list to block more, like ads in your country. Cra uses hosts files, domain lists and Adblock Plus lists such as EasyList, scriptlets included, where Block Ads is on, and fetches each list again every day. Rules Cra can’t use are left out and counted."))
             }
             .settingsRow()
         }
@@ -559,7 +562,7 @@ struct BlockListsView: View {
                     } else if let list {
                         // A list with full rules (#570) says how many apply once they're read.
                         let summary = lists.rules[address].map(CustomBlocklist.summary) ?? L10n.tr("Reading the list…")
-                        Text(L10n.tr("\(summary) · Updated \(list.fetched.formatted(.relative(presentation: .named)))"))
+                        Text(L10n.tr("\(summary) · Updated \(list.fetched.formatted(.relative(presentation: .named).locale(L10n.locale)))"))
                     } else {
                         Text(L10n.tr("Fetching…"))
                     }
@@ -720,7 +723,7 @@ struct ArchiveView: View {
                             editing = .inactive
                         }
                     } else if !model.tabs.isEmpty {
-                        Button(editing == .active ? "Cancel" : "Edit") { editing = editing == .active ? .inactive : .active }
+                        Button(editing == .active ? L10n.tr("Cancel") : L10n.tr("Edit")) { editing = editing == .active ? .inactive : .active }
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {

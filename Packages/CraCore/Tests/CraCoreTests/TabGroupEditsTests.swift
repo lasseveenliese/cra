@@ -4,6 +4,26 @@ import Testing
 
 /// Open folders on cards: what a move does to a group, and the groups a person makes from a tab's menu.
 struct TabGroupEditsTests {
+    @Test func contextualFolderActionsUseTheirOwnTranslations() {
+        let french = L10nCatalog(language: "fr", strings: ["Share Folder…": "Partager le dossier…",
+                                                            "Create Group": "Créer un groupe",
+                                                            "Export “%@” into Folder": "Exporter « %@ » dans un dossier"])
+        L10n.using(french) {
+            #expect(TabGroupEdits.shareRow(cards: false) == "Partager le dossier…")
+            #expect(TabGroupEdits.createFolderHelp(cards: true) == "Créer un groupe")
+            #expect(TabGroupEdits.createFolderHelp(cards: false) == "Create Folder")
+            #expect(TabGroupEdits.exportRow(cards: false, space: "Travail") == "Exporter « Travail » dans un dossier")
+            #expect(TabGroupEdits.exportRow(cards: true, space: "Travail") == "Export “Travail” into Group")
+        }
+        // A language that has only the old sentence and its word keeps them.
+        let older = L10nCatalog(language: "xx", strings: ["Share %@…": "Teile %@ …", "Create %@": "%@ anlegen", "Export “%@” into %@": "„%@“ nach %@", "Folder": "Ordner", "Group": "Gruppe"])
+        L10n.using(older) {
+            #expect(TabGroupEdits.shareRow(cards: false) == "Teile Ordner …")
+            #expect(TabGroupEdits.createFolderHelp(cards: true) == "Gruppe anlegen")
+            #expect(TabGroupEdits.exportRow(cards: false, space: "Büro") == "„Büro“ nach Ordner")
+        }
+    }
+
     let space = UUID()
 
     func lookup(_ all: [SidebarItem]) -> (UUID) -> SidebarItem? {
@@ -773,6 +793,22 @@ struct TabGroupEditsTests {
                 && ![TabCustomIcon.emojiPrefix, TabCustomIcon.symbolPrefix].contains { picture.hasPrefix($0) }, "and a picture's")
     }
 
+    /// The copy of a group an extension made, and of one inside it, is the person's: it shows no extension's icon (GroupIcon).
+    @Test func aCopyOfAnExtensionsGroupIsNotTheExtensions() throws {
+        var today = SidebarItem.container(.today(spaceID: space))
+        var claude = SidebarItem.folder("Claude", parent: today.id)
+        claude.groupMaker = "claude"
+        var inner = SidebarItem.folder("Agent", parent: claude.id)
+        inner.groupMaker = "claude"
+        let tab = SidebarItem.tab("https://a.example", parent: inner.id)
+        inner.children = [tab.id]
+        claude.children = [inner.id]
+        today.children = [claude.id]
+        let copy = try #require(TabGroupEdits.duplicate(claude.id, item: lookup([today, claude, inner, tab]), opener: nil,
+                                                        now: Date(timeIntervalSince1970: 0)))
+        #expect(copy.items.count == 3 && copy.items.allSatisfy { $0.groupMaker == nil })
+    }
+
     /// A grid split's column and row sizes (`SplitData.grid`) go with its copy, as its orientation and widths do, so the
     /// copy's grid is drawn at the same sizes, as Duplicate on the split itself leaves it (SidebarStore.duplicateSplit).
     @Test func duplicateKeepsAGridSplitsSizes() throws {
@@ -896,5 +932,37 @@ struct TabGroupEditsTests {
     @Test func newGroupsAreCalledGroupOnCards() {
         #expect(TabGroupEdits.newName(cards: true) == "New Group")
         #expect(TabGroupEdits.newName(cards: false) == "New Folder")
+    }
+
+    /// New Group with Tab (shortcut or command bar) with rows picked in the sidebar groups every pick in sidebar order
+    /// (a row inside a picked folder going with its folder), even when the open tab was unpicked; with nothing picked
+    /// it falls back to the open tab alone (#2368). A pick whose folder closed since still counts after the listed
+    /// picks unless a picked folder holds it.
+    @Test(.bug("https://github.com/crabrowser/cra/issues/2368"))
+    func newGroupWithTabGroupsEveryPickedRow() {
+        let a = UUID(), b = UUID(), c = UUID(), d = UUID()
+        let folder = UUID(), child = UUID(), closedFolder = UUID()
+        let hiddenLo = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        let hiddenHi = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+        let order = [folder, child, a, b, c, d]
+        let chains: [UUID: [UUID]] = [child: [folder], hiddenLo: [closedFolder], hiddenHi: [closedFolder]]
+        let folders: (UUID) -> [UUID] = { chains[$0] ?? [] }
+
+        #expect(TabGroupEdits.targetsForNewGroup(picked: [], order: order, folders: folders, open: b) == [b],
+                "nothing picked: the open tab alone")
+        #expect(TabGroupEdits.targetsForNewGroup(picked: [], order: order, folders: folders, open: nil) == [],
+                "nothing picked and no open tab: nothing")
+        #expect(TabGroupEdits.targetsForNewGroup(picked: [c, a, b], order: order, folders: folders, open: a) == [a, b, c],
+                "picked tabs follow sidebar order")
+        #expect(TabGroupEdits.targetsForNewGroup(picked: [c, b], order: order, folders: folders, open: a) == [b, c],
+                "picks that leave the open tab out still group the picks, not the open tab")
+        #expect(TabGroupEdits.targetsForNewGroup(picked: [b], order: order, folders: folders, open: a) == [b],
+                "a single picked tab groups that pick")
+        #expect(TabGroupEdits.targetsForNewGroup(picked: [folder, child, b], order: order, folders: folders, open: b) == [folder, b],
+                "a row inside a picked folder goes with its folder")
+        #expect(TabGroupEdits.targetsForNewGroup(picked: [hiddenHi, hiddenLo, a], order: order, folders: folders, open: a) == [a, hiddenLo, hiddenHi],
+                "picks in a closed folder still count in deterministic order after the listed picks")
+        #expect(TabGroupEdits.targetsForNewGroup(picked: [closedFolder, hiddenLo], order: order, folders: folders, open: a) == [closedFolder],
+                "a closed picked folder keeps its child with it")
     }
 }

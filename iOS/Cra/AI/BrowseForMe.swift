@@ -19,6 +19,15 @@ enum BrowseForMe {
     static var deviceState: MobileAIState {
         if let forced = LaunchOptions.aiState { return forced }
         if LaunchOptions.fakeModel { return .ready }
+        return model.value
+    }
+
+    /// The model's state as iOS last gave it: asked off the main thread as Cra starts and each time it comes to the front
+    /// (#2479). A phone that hasn't answered yet is treated as one without Apple Intelligence.
+    static let model = MobileLateAnswer(until: MobileAIState.unsupported) { askModel() }
+
+    private static func askModel() -> MobileAIState {
+        if LaunchOptions.hangsServices { Thread.sleep(forTimeInterval: 600) }
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             switch SystemLanguageModel.default.availability {
@@ -230,7 +239,7 @@ extension BrowserViewController {
             alert.addAction(open)
             alert.preferredAction = open
         } else {
-            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            alert.addAction(UIAlertAction(title: L10n.tr("OK"), style: .default))
         }
         topPresenter.present(alert, animated: true)
         return false

@@ -5,15 +5,18 @@ cd "$(dirname "$0")/.."
 TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cra-sidebar-row-layers.XXXXXX")"
 trap 'rm -rf "$TEST_DIR"' EXIT
 source scripts/harness-cracore.sh
-# Compile SidebarColors and SidebarRowView directly from SidebarRowViews.swift without its unrelated row subclasses.
+# Compile SidebarColors, SidebarSymbols, sidebarLabel, TabRowSoundButton, SidebarRowView and DropBadgeView directly from
+# SidebarRowViews.swift.
 {
-  sed -n '1,/^enum SidebarSymbols/ { /^enum SidebarSymbols/d; p; }' Sources/Cra/UI/Sidebar/List/SidebarRowViews.swift
-  sed -n '/^struct DropDecor: Equatable {/,/^private final class DropBadgeView:/ { /^private final class DropBadgeView:/d; p; }' Sources/Cra/UI/Sidebar/List/SidebarRowViews.swift
+  sed -n '1,/^extension NSView {/ { /^extension NSView {/d; p; }' Sources/Cra/UI/Sidebar/List/SidebarRowViews.swift
+  sed -n '/^struct DropDecor: Equatable {/,/^\/\/ MARK: - Tab row/p' Sources/Cra/UI/Sidebar/List/SidebarRowViews.swift
 } > "$TEST_DIR/SidebarRowViewSlice.swift"
 xcrun swiftc -swift-version 5 -parse-as-library ${CRA_TEST_SWIFTC_FLAGS:-} \
   "${CRACORE[@]}" \
   Sources/Cra/UI/ReduceMotion.swift \
   Sources/Cra/UI/PointerHover.swift \
+  Sources/Cra/UI/Sidebar/IoniconSpaceGlyph.swift \
+  Sources/Cra/UI/Sidebar/ArcGlassImage.swift \
   Sources/Cra/UI/Sidebar/List/SidebarJumpPill.swift \
   "$TEST_DIR/SidebarRowViewSlice.swift" \
   Tests/SidebarRowLayersTests.swift \

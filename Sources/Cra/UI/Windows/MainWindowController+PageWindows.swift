@@ -115,7 +115,12 @@ extension MainWindowController {
         // A Peek (and its dimming) stays above everything else in the window but the hidden sidebar
         // slid out at the edge: that one is the sidebar, whose rows stay in reach of a Peek (#242, #295).
         // The command bar ⌘T opened from a Peek stays above the Peek (#379).
-        let bar: [NSWindow] = commandBar.isOpen && commandPanel.parent === window && !commandPanel.hosted ? [commandPanel] : []
+        let bar: [NSWindow]
+        if commandBar.isOpen, let panel = commandPanelIfLoaded, panel.parent === window, !panel.hosted {
+            bar = [panel]
+        } else {
+            bar = []
+        }
         // During a Space or Library handoff a new page can be ordered front before the editor
         // has finished shrinking. Keep the editor over that page, including its noninteractive tail.
         let editors = window.childWindows?.compactMap { $0 as? StyleEditorPanel }.filter(\.isVisible) ?? []
@@ -887,6 +892,20 @@ extension MainWindowController {
         return "row title \(label): '\(m.title)' away=\(m.navigatedAway ? 1 : 0)"
     }
 
+    /// `cra://debug?responsiveTitleRow=<label>&row=<text in its tab's address>|hovered`: "responsive title row <label>:
+    /// hovered=0|1 controls=<n> width=<pt> shown='…'", one tab row's responsive title (TabRowView), or "no row at
+    /// <text>". `row=hovered` is the row the pointer is on, whichever it is. The width is the resting one the model was
+    /// asked for, which follows the row's bounds under the pointer as well.
+    func responsiveTitleRowReadout(_ label: String, row part: String) -> String {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        let rows = (window?.contentView.map { Self.views(TabRowView.self, in: $0) } ?? []).filter { !$0.isHiddenOrHasHiddenAncestor }
+        let found = part == "hovered"
+            ? rows.first { $0.isHovered }
+            : rows.first { $0.model.map { store.item($0.id)?.tab?.url.contains(part) == true } ?? false }
+        guard let row = found else { return "responsive title row \(label): no row at \(part)" }
+        return "responsive title row \(label): \(row.responsiveTitleReadout)"
+    }
+
     /// `cra://debug?fadedRows=<label>`: each shown tab row by its tab's address, with 1 where its icon and title are drawn
     /// faded ("Fade pinned tabs that aren’t loaded", "Fade Today tabs that aren’t loaded", UnloadedTabFade), sorted.
     func fadedRowsReadout(_ label: String) -> String {
@@ -909,6 +928,14 @@ extension MainWindowController {
             return "\(m.title) \(row.drawsFaded ? 1 : 0)"
         }.sorted().joined(separator: " | ")
         return "faded folders \(label): \(shown)"
+    }
+
+    /// `cra://debug?fadedSplits=<label>`: each shown split's panes by title, or a renamed split's name, with 1 where it is
+    /// drawn faded (UnloadedTabFade, #2549), sorted.
+    func fadedSplitsReadout(_ label: String) -> String {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        let rows = (window?.contentView.map { Self.views(SplitRowView.self, in: $0) } ?? []).filter { !$0.isHiddenOrHasHiddenAncestor }
+        return "faded splits \(label): \(rows.map(\.fadedReadout).sorted().joined(separator: " | "))"
     }
 
     /// `cra://debug?fadedFavorites=<label>`: each shown favorite by its page's address, with 1 where its icon is drawn faded
@@ -1260,6 +1287,11 @@ extension MainWindowController {
         if escapeLeavesWindowFullscreen(event, origin: .pageLeftIt, from: "the page left it") { return true }
         return app.handleUnhandledKey(event)
     }
+    func browserManagerKeysAreElsewhere(than tabID: UUID) -> Bool {
+        let keys = sidePanelFocusContext
+        return commandBar.isOpen || keys.otherWindowIsKey || keys.ownFieldHasKeys || keys.findBarHasKeys || keys.peekHasKeys
+    }
+
     /// A page took the keyboard focus. Split view: clicking into another pane focuses it (Arc: focusedContentID follows
     /// the click); its toolbar gets the options button and shortcuts act on it. Not while the ⌘T bar is open (#923):
     /// see PageFocusSelection. A hidden page asking for focus: the Picture in Picture window's "back to tab" button.
@@ -1320,7 +1352,9 @@ extension MainWindowController {
         // Incognito windows peek too, on their off-the-record profile (Arc, #907).
         guard PeekTrigger.opens(url, from: pageURL, shiftClick: shiftClick, newTab: newTab,
                                                fromPinned: store.isPinned(tabID), settings: store.settings) else { return false }
-        app.openPeek(url: url, over: self, fromTab: tabID)
+        let page = browsers.runtimes[tabID]?.browser
+        let session = PeekPage.startsWithTheTabsSession(newTab: newTab, shiftClick: shiftClick, webKit: page is WebKitBrowser) ? page : nil
+        app.openPeek(url: url, over: self, fromTab: tabID, session: session)
         return true
     }
 
@@ -1685,8 +1719,43 @@ extension MainWindowController {
     }
 
     /// The Peek on screen over this window: not waiting behind another tab, not on its way out.
-    private var frontPeek: LittleWindowController? {
+    var frontPeek: LittleWindowController? {
         peeks.first { !$0.isParked && !$0.closingPeek && $0.window?.isVisible == true }
+    }
+
+    /// When an extension's popup over this window closes while a Peek is still in front, keyboard focus goes back to
+    /// the Peek's page rather than nowhere or the tab behind it (#2304).
+    func returnFocusToPeekAfterExtensionPopup(cause: ExtensionPopupFocus.CloseCause) {
+        guard let peek = frontPeek else { return }
+        let key = NSApp.keyWindow
+        let otherWindow = key != nil
+            && key !== window
+            && key !== peek.window
+            && key !== peek.browser?.hostWindow
+        let overlayHasKeys = commandBar.isOpen
+            || ownFieldHasKeys
+            || findBarHasKeysHere
+            || window?.attachedSheet != nil
+            || peek.window?.attachedSheet != nil
+            || NSApp.modalWindow != nil
+            || peek.commandBar.isOpen
+            || peek.finder.barHasKeys
+            || siteControlCenter.isShown
+        guard ExtensionPopupFocus.returnsFocusToPeek(
+            cause: cause,
+            hasFrontPeek: true,
+            newPopupShown: ExtensionPopupWindow.isAnyShown,
+            otherWindowTookKeys: otherWindow,
+            hostOverlayHasKeys: overlayHasKeys
+        ) else { return }
+        // When the Peek is a panel of its own (sidebar=panels), drop the browser window's first responder so the tab
+        // behind the Peek blurs too. Focus the Peek's WebContents before focusPage()'s first-responder fallback so
+        // Blink regains focus even if the window wasn't yet key.
+        if let window, peek.window?.drawnIn !== window { window.makeFirstResponder(nil) }
+        peek.window?.makeKey()
+        peek.browser?.setFocused(true)
+        peek.focusPage()
+        CraLog.note("extension popup closed: focus returned to peek")
     }
 
     /// The Peek the sidebar's address field stands for (PeekAddress, #648): the one in front, while the
