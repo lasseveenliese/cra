@@ -154,6 +154,10 @@ public enum MCPInputPlan {
         typesKeys(text) ? min(100, 45 + Double(textPieces(text).count) * 0.25) : 60
     }
 
+    /// What an upload may take: 2 GiB written out from a disk that reads 20 MB a second (`MCPUploadCopy`), and still
+    /// answered before the request itself times out (#2660).
+    public static let uploadBudget: Double = 110
+
     public static func validText(_ text: String) -> Bool {
         text.count <= textLimit && text.utf8.count <= 100_000
             && !text.unicodeScalars.contains { $0.value < 32 && $0.value != 10 || $0.value == 127 }
@@ -224,5 +228,13 @@ public enum MCPInputPlan {
         let pressed = (counts["pointerdown"] ?? 0) > 0 || (counts["mousedown"] ?? 0) > 0
         guard pressed else { return false }
         return pressHandled || ((counts["pointerdown"] ?? 0) > 0 && (counts["pointerup"] ?? 0) > 0)
+    }
+
+    /// CDP `Input.dispatchMouseEvent` parameters to release a held mouse button during cleanup.
+    /// Returns `nil` when no button is held; unrecognized button names normalize to `"left"`.
+    public static func cleanupMouseRelease(button: String?) -> [String: Any]? {
+        guard let button else { return nil }
+        let normalized = (button == "right" || button == "middle") ? button : "left"
+        return ["type": "mouseReleased", "x": -1, "y": -1, "button": normalized, "buttons": 0, "clickCount": 1]
     }
 }

@@ -460,8 +460,10 @@ when Cra observed that result. On failure, `not_dispatched` means Cra never star
 input, while `unknown` means some or all of it may have reached the page. `dispatchAttempted`
 counts even the first pointer move. It can be false on success, as when the requested option
 was already selected. Preparation can still scroll the page. No status guarantees a site
-accepted an action or that repeating it is safe. A missing result (including a connection
-timeout) gives no dispatch information.
+accepted an action or that repeating it is safe. A call that ran past its time limit
+(`structuredContent.error.code` is `timed_out`) may carry no `input`, and a lost connection
+gives no result at all: neither says whether input reached the page, so read it before
+trying again.
 
 On tool errors, `structuredContent.error` gives a stable `code` across all tools (`tool_disabled`,
 `authorization`, `tab_unavailable`, `tab_busy`, `page_unavailable`, `reference_unavailable`,
@@ -660,7 +662,10 @@ choosers intercepted (`Page.setInterceptFileChooserDialog`) and gives the choose
 or refuses if none opens within two seconds. This chooser path is main-document only; for a ref in
 a same-site iframe, pass the file input of its uploader. Only a button is clicked: a link, text,
 a field, or a form's submit/reset button is refused without a click. The chooser path is confirmed by
-the trusted change event just like an input. The limits are 16 MiB a file and 64 MiB a tab. Copies stay until
+the trusted change event just like an input. The limits are 2 GiB a file and 8 GiB a tab (`MCPUploadLimits`). A copy
+is a clone, which takes no time and no room, when the file is on the same APFS disk as Cra's data. From another disk it
+is written out, unless that would leave less than 1 GiB free (`MCPUploadCopy`), and stops when the request is cancelled or after
+110 seconds. Copies stay until
 their tab closes, its page is replaced, or MCP stops, so the page can still read its File objects;
 after a crash they go the next time MCP starts.
 The selection is confirmed by the trusted change event and the files the input held at that moment,
@@ -818,6 +823,8 @@ work from a shell. Each command is one MCP session on the same socket, so everyt
 Cra doesn't have to be open either: like the bridge, `cra` opens it hidden and it quits again when agents are done
 (a kept session counts as an agent until its time is over: 30 seconds, or what `--keep` asked for).
 
+    cra ./report.html                          # open a local file directly in Cra (no MCP needed)
+    cra https://example.com                    # open a URL directly in Cra (also `cra open <target...>`)
     cra tools                                  # every tool this Cra offers
     cra tools --schema                         # live enabled tools with full JSON schemas and annotations
     cra --json tools --schema                  # same, wrapped in {"ok": true, "result": [...]}
@@ -903,7 +910,10 @@ so `cra` typed in Terminal (or iTerm, Ghostty) asks for that terminal app. Allow
 terminal app's shells: a person typing and a script they start can't be told apart. The pill and toasts name the nearest
 known agent above the command (Claude Code, Codex, Cursor Agent, Gemini CLI and others, by program name, argv[0], or
 the script an interpreter runs), and say Cra CLI when there is none. That name is display only: any program can call
-itself claude, so approvals stay with the program's signature.
+itself claude, so approvals stay with the program's signature. A `cra` or `Cra --mcp` process whose parent has exited
+(`nohup cra … &` from a shell that then exits), or one started directly by `launchd`, has its calls refused with no
+prompt and nothing saved, even with **Approve local agents without asking** on: allowing `/sbin/launchd` would cover
+every `launchd` job on the Mac.
 
 ## Access and limits
 
@@ -947,12 +957,15 @@ calls may run up to 600 seconds; input calls, PDFs (`page_pdf`) and non-default 
 (covering a wait timeout up to 30,000 ms plus waking a sleeping tab); `tab_handoff` `wait` up to `timeoutMs` + 5 s
 (6–125 s, default 35 s for a 30,000 ms wait); `browser_repl` up to `timeoutMs` + 10 s (11–130 s,
 default 40 s for a 30,000 ms script); everything else 20. If a single request times out,
-Cra cancels the operation, answers with a `-32002` error, and keeps the connection open. Each
+Cra cancels the operation and keeps the connection open: a `tools/call` gets a tool error
+(`isError: true`, `structuredContent.error.code` `timed_out`), any other method a `-31002` error. Each
 connection may hold up to 32 requests in flight at once; excess requests receive a `-32003` error
-while the connection stays open and `notifications/cancelled` still passes through. A per-tab
+while the connection stays open and `notifications/cancelled` still passes through. A client more than
+1 MiB behind on reading its replies isn't read from until it catches up, cancellations included. A per-tab
 lease keeps two calls from interleaving input in one tab; other tabs and `ping` stay responsive.
 `notifications/cancelled` stops an input call between events and stops `page_wait` on its next
-poll (within 100 ms); closing the connection stops them too.
+poll (within 100 ms); closing the connection stops them too. A cancelled request that then runs past its
+time limit gets no answer.
 
 Not reachable: cross-site iframe content through refs (use x/y), closed shadow roots, Chrome
 extension UI, and passkey or Touch ID sheets. Native permission cards, external-app prompts and
