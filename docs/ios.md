@@ -13,7 +13,8 @@ it was learned is in [arc-search-reference.md](arc-search-reference.md).
   `App` (delegates, launch options, settings file), `Browser` (the root controller and the
   bottom bar), `Search` (the search sheet and suggestions), `Tabs` (tab store, web view,
   tab switcher, favicons), `Theme`, `AI`.
-- `iOS/Support/Info.plist` — the app's Info.plist.
+- `iOS/Support/Info.plist` — the app's Info.plist. The build step "Permission prompts" writes its
+  permission texts, translated, into the app's `<code>.lproj/InfoPlist.strings` (`scripts/l10n.py infoplist`).
 - `iOS/CraUITests` — UI tests that drive the app with real taps in the simulator.
 - `Packages/CraCore/Sources/CraCore/Mobile` — the app's decisions and its measured layout:
   `MobileChrome` (search sheet and bottom bar), `MobileTabCarousel` (the tab switcher's
@@ -33,7 +34,7 @@ The bundle identifier is `dk.kildahl.cra`, the Mac app's, so both can use the iC
     scripts/ios.sh run                       # build, install and launch in the simulator
     scripts/ios.sh run -CraDataDir fresh     # with an empty data folder
     scripts/ios.sh shot /tmp/cra.png         # screenshot
-    scripts/ios.sh test                      # UI tests; screenshots in build/ios/test-screens
+    scripts/ios.sh test                      # UI tests; screenshots in build/ios/test-screens; fails when a test fails or none ran
     scripts/ios.sh open                      # show the Simulator window
     swift test --package-path Packages/CraCore --filter Mobile   # the decisions, on the Mac
 

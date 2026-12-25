@@ -14,14 +14,10 @@ extension MainWindowController {
     /// (#663); ⌘L and the rest keep the centred bar.
     /// Arc's ⌥⌘G (gptMessage, #828): the ⌘T bar scoped to ChatGPT, or the plain bar with the switch off.
     func newChatGPTMessage() {
-        let scope = { [weak self] in
-            guard let self, self.commandBar.isOpen,
-                  ChatGPTCommandBar.newMessage(enabled: self.store.settings.chatGPTInCommandBar) == .scopedToChatGPT else { return }
-            self.commandBar.openScoped(to: ChatGPTCommandBar.site)
-        }
         openCommandBar(.newTab)
-        // With New tab opens ▸ Home Page the bar opens on the New Tab's box a turn later: scoped then.
-        if homeTabBarPending { afterHomeTabBar = scope } else { scope() }
+        guard commandBar.isOpen,
+              ChatGPTCommandBar.newMessage(enabled: store.settings.chatGPTInCommandBar) == .scopedToChatGPT else { return }
+        commandBar.openScoped(to: ChatGPTCommandBar.site)
     }
 
     /// `group`: the group whose + row opened the bar (Open folders on cards); its new tab goes at the group's end.
@@ -37,6 +33,9 @@ extension MainWindowController {
                 - CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown)) {
             return
         }
+        // One bar at a time: ⌘T with a Peek's address bar open is this window's bar in its place. Both are drawn in this
+        // window, whose keys don't change hands, so the Peek's stayed over every tab and nothing took it away (#2435).
+        for peek in peeks { peek.commandBarGoesWithWindow() }
         // Settings ▸ Tabs ▸ "New tab opens": Home Page makes a New Tab that shows the home page, and the bar opens on its
         // box once it is on screen.
         let newTab = HomePage.newTab(opens: store.settings.newTabOpens, homeShown: homeShown,
@@ -78,8 +77,8 @@ extension MainWindowController {
         // panel's close went to it and the panel stayed on screen over the page that loaded (Victor, 11 Dec 2026; scenario
         // home-page-switch-to-command-bar). The page's search takes over from a panel on screen (the sidebar address's,
         // then ⌘T or ⌘L): the panel goes.
-        if !commandBarOnHome, homePage.searching { homePage.endSearch() }
-        if commandBarOnHome, commandPanel?.isVisible == true { orderOutCommandPanel() }
+        if !commandBarOnHome, hasHomePage, homePage.searching { homePage.endSearch() }
+        if commandBarOnHome, commandPanelIfLoaded?.isVisible == true { orderOutCommandPanel() }
         if commandBarOnHome { homeSearchWaits = false }
         commandBar.developer = commandBarOverDeveloperBar ? devBar.map {
             CommandBarDeveloperInput(glyphCenterX: $0.glyphCenterX - $0.bar.minX, textX: $0.textX - $0.bar.minX, glyph: $0.glyph,
@@ -88,6 +87,7 @@ extension MainWindowController {
         commandBar.theme = focusedSpace.theme.shown
         commandBar.focusedSpaceID = focusedSpaceID
         commandBar.quietUntilTyped = commandBarOnHome
+        shownUnderCommandBar = shownNow
         commandBar.open(mode: effectiveMode, prefill: prefill, group: group)
         // Arc draws the New Tab row as the active one while the bar makes a new tab; the
         // sidebar scrolls to it (SpaceListView.revealActiveRow). A group's new tab goes elsewhere.
@@ -123,6 +123,7 @@ extension MainWindowController {
         if !HitchMonitor.background { NSApp.activate(ignoringOtherApps: true) }
         // Key immediately (typing never waits); CommandBarView fades itself in.
         commandPanel.makeKeyAndOrderFront(nil)
+        commandHost.takeKeys()
         observeCommandBar()
     }
 
@@ -168,13 +169,29 @@ extension MainWindowController {
         let wf = window.frame
         // The field stays put and rows hang below it, its top where Arc's is (CraCore CommandBarPlacement, #2006),
         // so a shorter list while typing doesn't move what you type into.
-        let top = CGFloat(CommandBarPlacement.top(windowMinY: Double(wf.minY), windowHeight: Double(wf.height)))
-        commandPanel.setFrame(NSRect(x: wf.midX - w / 2, y: top - h, width: w, height: h), display: true)
+        var place = CGPoint(x: wf.midX - w / 2, y: CGFloat(CommandBarPlacement.top(windowMinY: Double(wf.minY), windowHeight: Double(wf.height))))
+        if let pane = commandBarPaneOnScreen {
+            place = CommandBarPlacement.topLeft(pane: pane, window: wf, width: Double(w), height: Double(CommandBarView.height(forRows: 5)))
+        }
+        commandPanel.setFrame(NSRect(x: place.x, y: place.y - h, width: w, height: h), display: true)
+    }
+
+    /// The split pane whose address the bar edits, or the empty one it fills (#2320); nil for a new tab's bar and
+    /// without a split.
+    private var commandBarPaneOnScreen: CGRect? {
+        guard commandBar.mode == .editURL || commandBarEmptyPane != nil,
+              selectedTabID.flatMap({ store.splitContaining($0) }) != nil else { return nil }
+        return focusedPaneFrameOnScreen
+    }
+
+    var focusedPaneFrameOnScreen: CGRect? {
+        guard let window, let card = shell.focusedCard else { return nil }
+        return window.convertToScreen(shell.contentContainer.convert(card.frame, to: nil))
     }
 
     /// The bar's panel off screen, back at its own level.
     func orderOutCommandPanel() {
-        guard let panel = commandPanel else { return }
+        guard let panel = commandPanelIfLoaded else { return }
         if panel.parent != nil { window?.removeChildWindow(panel) }
         panel.orderOut(nil)
         panel.level = .floating
@@ -188,10 +205,10 @@ extension MainWindowController {
             bar.developerPanelClosed(ending, text: commandBar.query)
         }
         sidebarUI.newTabPlaceholderActive = false
-        if homePage.searching {
+        if hasHomePage, homePage.searching {
             homePage.endSearch()
             // The page's search has no panel; one on screen anyway goes as well, never left over the page.
-            guard commandPanel?.isVisible == true else {
+            guard commandPanelIfLoaded?.isVisible == true else {
                 commandBarLostKeysTo = nil
                 commandBarEmptyPane = nil
                 return
@@ -225,19 +242,29 @@ extension MainWindowController {
     /// of its keys. Waiting hung on the panel losing them, and at times it didn't, or took them back as Cra left (the
     /// 0.6 s grace after ⌘T): the bar stayed floating over the other app (Discord, nyx).
     func commandBarCraLeft() {
-        guard commandBar.isOpen, let panel = commandPanel, panel.isVisible, panel.level != .normal else { return }
+        guard commandBar.isOpen, let panel = commandPanelIfLoaded, panel.isVisible, panel.level != .normal else { return }
         CraLog.note("command bar: Cra left with the bar open; it waits for Cra")
         panel.waitsBehindOtherApps(over: window)
     }
 
     /// Cra is in front again: the bar that waited takes the keys back. A click that brought Cra back
     /// closes it, as any click outside the bar does; the clicked window takes the keys before the
-    /// panel could lose them, so it never hears of that click otherwise.
+    /// panel could lose them, so it never hears of that click otherwise. On another desktop than the one in front it
+    /// waits while a Cra window is here (#1930), until its own window takes the keys (windowDidBecomeKey).
     func commandBarCraCameBack() {
-        guard commandBar.isOpen, let panel = commandPanel else { return }
-        if CommandBarClosing.keysOnCraBack(barInPage: commandBarOnHome && homePage.searching) == .pageField {
+        commandBarWaitsOnItsDesktop = false
+        guard commandBar.isOpen, let panel = commandPanelIfLoaded else { return }
+        switch CommandBarClosing.keysOnCraBack(barInPage: commandBarOnHome && homePage.searching,
+                                               barsWindowShowsOrHasKeys: isOnShowingDesktop || window?.isKeyWindow == true,
+                                               otherWindowShows: NSApp.windowOnShowingDesktop(besides: window) != nil) {
+        case .pageField:
             if let field = homePage.search?.field, field.currentEditor() == nil { window?.makeFirstResponder(field) }
             return
+        case .waits:
+            CraLog.note("command bar: waits on its own desktop")
+            commandBarWaitsOnItsDesktop = true
+            return
+        case .panel: break
         }
         panel.level = .floating
         if let e = NSApp.currentEvent, [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(e.type), !panel.owns(e) {
@@ -245,6 +272,31 @@ extension MainWindowController {
             return
         }
         if !panel.isKeyWindow { panel.makeKeyAndOrderFront(nil) }
+    }
+
+    /// The window's space and the tab open in it. Not `selectedTabID`, which is nil while Create a Space is up: the page
+    /// leaving for another space would look like that space changing tabs.
+    private var shownNow: CommandBarClosing.Shown {
+        .init(space: focusedSpaceID, tab: store.selectedTabID(in: focusedSpaceID, window: windowID))
+    }
+
+    /// The window shows another tab of the same space under the open bar: the bar closes (CommandBarClosing). Asked once
+    /// the change is done, not in refresh(), which a command also calls halfway: Add Split View shows its new pane, then
+    /// opens the bar for it.
+    func closeCommandBarOverAnotherTab() {
+        guard commandBar.isOpen, let before = shownUnderCommandBar else { return }
+        let now = shownNow
+        shownUnderCommandBar = now
+        guard CommandBarClosing.closesBar(shownBefore: before, now: now) else { return }
+        CraLog.note("command bar: the window shows another tab, the bar closes")
+        let keyWindow = NSApp.keyWindow
+        // This window, or one on it: the bar's panel, the floating sidebar's.
+        let hasKeys = keyWindow.map { sequence(first: $0, next: \.parent).contains { $0 === window } } ?? false
+        // The tab changed while the user is in another window or app (an agent, a script): this one doesn't come forward.
+        if !hasKeys { commandBarLostKeysTo = .otherWindow }
+        commandBar.close()
+        // For when Cra comes back: refresh() left the page without the keys, as the bar was open.
+        if keyWindow == nil { currentBrowser?.setFocused(true) }
     }
 
     /// The bar's panel lost the keys, or a click went past it: a click in Cra closes the bar, another
@@ -277,8 +329,18 @@ extension MainWindowController {
 
     func handleCommit(_ s: Suggestion?, typed: String, mode: CommandBarMode) {
         let query = commandBar.query
+        let before = shownNow
+        // The open tab this pick chose, or the empty one its page filled.
+        var picked: UUID?
+        // A command that opens the bar again (Add Split View) leaves the Library to the pick made there.
+        defer { if !commandBar.isOpen { closeLibrary(shownBefore: before, picked: picked) } }
         // address: what opens is an address entered, not a search; counted for the completion (#667).
         func open(_ url: String, address: Bool = false) {
+            // cra://design is Cra's own page, the design system's gallery, in a window of its own (no tab).
+            if DesignGallery.isGallery(url) {
+                DesignGalleryWindow.shared.show()
+                return
+            }
             var url = url, entered = address
             // Another app's address opens that app, with no tab (#604).
             switch AppLinkPrompt.openTyped(url) {
@@ -300,6 +362,14 @@ extension MainWindowController {
             let group = commandBar.group.flatMap { store.item($0)?.isFolder == true ? $0 : nil }
             let destination = TypedDestination.of(loadsInSelectedTab: (mode == .editURL || fillsEmptyPane) && selectedTabID != nil && !leavesPinned,
                                                   route: route, focused: focusedSpaceID, group: group)
+            // Its route may be a Little Window, which leaves this window's tab as it is, as in Arc (#2320).
+            if mode == .newTab, destination != .selectedTab, !isStandalone,
+               case .littleWindow(let space)? = store.settings.littleWindow(forTypedURL: url) {
+                let space = app.openableSpace(space)
+                if entered { store.recordTyped(url: url, profile: store.profileID(space: space ?? focusedSpaceID)) }
+                app.openLittleWindow(url: url, space: space)
+                return
+            }
             // Counted in the profile it opens in, not the one it was typed in (#864).
             if entered { store.recordTyped(url: url, profile: store.profileID(space: destination.space(focused: focusedSpaceID))) }
 
@@ -307,12 +377,15 @@ extension MainWindowController {
             if mode == .newTab, destination != .selectedTab,
                let existing = store.reusableTab(for: url, in: destination.space(focused: focusedSpaceID),
                                                 fresh: true, window: windowID) {
+                picked = existing
                 store.selectTab(existing, in: destination.space(focused: focusedSpaceID), window: windowID)
                 return
             }
 
             switch destination {
-            case .selectedTab: loadInSelectedTab(url)
+            case .selectedTab:
+                if fillsEmptyPane { picked = selectedTabID }
+                loadInSelectedTab(url)
             case .routed(let space): store.createTab(url: url, in: space, window: windowID, fresh: true)
             case .newTab:
                 let tab = store.createTab(url: url, window: windowID, fresh: true)
@@ -332,6 +405,7 @@ extension MainWindowController {
         switch s.kind {
         case .switchToTab(let id):
             store.recordQuerySelection(query: query, url: s.url ?? "")
+            picked = id
             showPickedTab(id)
         case .archived(let id):
             // Filling a split's empty pane, the closed tab comes back into the split: restored behind, then picked as an
@@ -361,7 +435,7 @@ extension MainWindowController {
         case .switchSpace(let id):
             store.focusSpace(id, window: windowID)
         case .moveToSpace(let id):
-            if let t = selectedTabID { store.moveTabAndFollow(t, toSpace: id, window: windowID) }
+            moveOpenTab(toSpace: id) { [weak self] in self?.closeLibrary(shownBefore: before) }
         case .revealFolder(let id):
             guard store.spaceID(ofItem: id) == focusedSpaceID else { return }
             store.revealInSidebar(id, window: windowID)
@@ -373,9 +447,30 @@ extension MainWindowController {
             DispatchQueue.main.async { SpaceListView.jumpToFolder(id, for: ui, space: space) }
         case .moveToFolder(let id):
             // Arc's toast says which folder took it, as ⌘D's says which space (#1503).
-            if let t = selectedTabID, store.moveTabToFolder(t, folder: id, window: windowID) {
+            guard let t = selectedTabID, let space = store.spaceID(ofItem: id) else { return }
+            ProfileMoveDialog.ask([store.splitContaining(t)?.id ?? t], toSpace: space, in: store, over: window) { [weak self] in
+                guard let self, store.moveTabToFolder(t, folder: id, window: windowID) else { return }
+                closeLibrary(shownBefore: before)
                 showToast(PinTabToast.text(folderTitle: store.item(id)?.title ?? ""))
             }
+        }
+    }
+
+    /// A pick in the bar with another tab or space on screen after it closes the Library over the sidebar
+    /// (LibraryCommandBarPick, scenario command-bar-pick-closes-library). The bar still open keeps the keys.
+    private func closeLibrary(shownBefore before: CommandBarClosing.Shown, picked: UUID? = nil) {
+        guard LibraryCommandBarPick.closesLibrary(shownBefore: before, now: shownNow, picked: picked) else { return }
+        closeLibrary(focusingPage: !commandBar.isOpen)
+    }
+
+    /// The open tab, with its split, moves to that space and the window goes along: the command bar's "Move to Today in
+    /// <space>" and the Move Tab to Space shortcuts. `moved`: runs once it moved, not when the question before it is cancelled.
+    func moveOpenTab(toSpace sid: UUID, moved: @escaping @MainActor () -> Void = {}) {
+        guard let t = selectedTabID else { return }
+        ProfileMoveDialog.ask([store.splitContaining(t)?.id ?? t], toSpace: sid, in: store, over: window) { [weak self] in
+            guard let self else { return }
+            store.moveTabAndFollow(t, toSpace: sid, window: windowID)
+            moved()
         }
     }
 
@@ -401,6 +496,8 @@ extension MainWindowController {
         InstantLinksService.shared.run(phrase: phrase, space: focusedSpaceID, engine: engine, store: store,
                                        host: .init(windowID: windowID, load: { [weak self] id in self?.browsers.ensureRuntime(for: id) }),
                                        asNewTab: sidebarUI.newTabPlaceholderActive)
+        // Its row is at the top of Today at once, under the Library. The bar, still open, gives the page the keys as it closes.
+        closeLibrary(focusingPage: false)
     }
 
     /// ⌘Return in the bar (Arc): the row's page in a new background tab, the current tab staying
@@ -409,7 +506,11 @@ extension MainWindowController {
         guard let url = pageURL(s, typed: typed) else { return false }
         store.recordQuerySelection(query: commandBar.query, url: url)
         if let existing = store.reusableTab(for: url, in: focusedSpaceID, fresh: true, window: windowID) {
+            let before = shownNow
             store.selectTab(existing, in: focusedSpaceID, window: windowID)
+            closeLibrary(shownBefore: before, picked: existing)
+            // The bar's own pick: ⌘Return keeps it open.
+            shownUnderCommandBar = shownNow
             return true
         }
         let tab = store.createTab(url: url, select: false, window: windowID, fresh: true)
@@ -503,6 +604,8 @@ extension MainWindowController {
     /// tab to split, an empty one (the row fills it), a tab in another space, a row with no page.
     func openInSplit(_ s: Suggestion?, typed: String) -> Bool {
         guard let current = selectedTabID, store.item(current)?.isEmptyTab == false else { return false }
+        let before = shownNow
+        defer { closeLibrary(shownBefore: before) }
         if case .switchToTab(let id)? = s?.kind {
             guard id != current, store.spaceID(ofItem: id) == store.spaceID(ofItem: current) else { return false }
             if store.paneTabIDs(for: current).contains(id) {

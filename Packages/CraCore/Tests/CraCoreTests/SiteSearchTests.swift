@@ -5,6 +5,20 @@ import Testing
 /// Chromium's search engines in the command bar: its default searches what is typed, and its
 /// keywords take Tab next to Arc's sites (reported on X, 2 Nov 2026).
 struct SiteSearchTests {
+    /// Arc's own sites search for exactly what is typed, as its Chromium keywords did: "c++" went out as "c++", which a
+    /// site reads as "c" and two spaces, and a "?" in the words ended them on Maps and Spotify, whose words are in the path.
+    @Test func arcsSitesKeepThePlusAndTheQuestionMark() throws {
+        for site in SiteSearch.all + [ChatGPTCommandBar.site] {
+            let address = site.searchURL("c++ who? a&b #1")
+            #expect(address.contains("c%2B%2B%20who%3F%20a%26b%20%231") || address.contains("c++%20who%3F%20a&b%20%231"), "\(site.name): \(address)")
+        }
+        func url(_ host: String, _ words: String) throws -> String { try #require(SiteSearch.all.first { $0.host == host }).searchURL(words) }
+        #expect(try url("youtube.com", "c++") == "https://www.youtube.com/results?search_query=c%2B%2B")
+        #expect(try url("spotify.com", "who?") == "https://open.spotify.com/search/who%3F")
+        #expect(try url("mail.google.com", "a+b") == "https://mail.google.com/mail/u/0/#search/a%2Bb")
+        #expect(try url("github.com", "swift testing") == "https://github.com/search?q=swift%20testing")
+    }
+
     @Test func suggestionTemplateKeepsEscapesInSearchTerms() {
         let engine = ChromiumSearchEngine(name: "Shop", keyword: "shop", url: "https://example.org/?q={searchTerms}",
                                           suggestURL: "https://example.org/suggest?type[]=item&q={searchTerms}")
@@ -167,6 +181,60 @@ struct SiteSearchTests {
         #expect(SiteSearch.match("twit", completion: "twitch.tv")?.host == "twitter.com")
         #expect(SiteSearch.match("gm", completion: nil) == nil)
         #expect(SiteSearch.all.first { $0.name == "YouTube" }?.searchURL("a&b") == "https://www.youtube.com/results?search_query=a%26b")
+    }
+
+    /// Settings ▸ Profiles ▸ Site shortcuts: Amazon on amazon.de. The start of either host offers it, with its name and
+    /// colour, and both the search and the home page are the new address's. A keyword typed in full still wins.
+    @Test(.bug("https://github.com/crabrowser/cra/discussions/2190"))
+    func aBuiltInSiteTakesAnotherAddress() throws {
+        var settings = AppSettings()
+        #expect(settings.siteSearchAddresses.isEmpty && SiteSearch.sites(addresses: [:]) == SiteSearch.all)
+        let problem = settings.setSiteSearchAddress(" www.amazon.de/s?k=%s ", forHost: "amazon.com")
+        #expect(problem == nil && settings.siteSearchAddresses == ["amazon.com": "https://www.amazon.de/s?k=%s"])
+
+        let sites = ChatGPTCommandBar.sites(enabled: true, among: SiteSearch.sites(addresses: settings.siteSearchAddresses))
+        for (typed, completion) in [("amazon", nil), ("amazon.com", nil), ("amazon.de", nil), ("amaz", "amazon.de")] as [(String, String?)] {
+            let site = try #require(SiteSearch.match(typed, completion: completion, sites: sites), "\(typed)")
+            #expect(site.name == "Amazon" && site.color == "#FF9900")
+            #expect(site.searchURL("c++ {a}") == "https://www.amazon.de/s?k=c%2B%2B%20%7Ba%7D")
+            #expect(site.homeURL == "https://www.amazon.de/")
+            #expect(SiteSearchHistory(site)?.words(in: "https://www.amazon.de/s?k=lamp") == "lamp")
+        }
+        #expect(sites.filter { $0.name != "Amazon" } == SiteSearch.all.filter { $0.name != "Amazon" } + [ChatGPTCommandBar.site])
+
+        let own = ChromiumSearchEngine(name: "Mine", keyword: "amazon", url: "https://www.amazon.fr/s?k={searchTerms}")
+        #expect(SiteSearch.match("amazon", completion: nil, keywords: [own], sites: sites)?.name == "Mine")
+
+        // A new host comes after every site's own: "g" is still GitHub's with Maps on google.de.
+        settings.setSiteSearchAddress("https://www.google.de/maps/search/%s", forHost: "maps.google.com")
+        let moved = SiteSearch.sites(addresses: settings.siteSearchAddresses)
+        #expect(SiteSearch.match("g", completion: nil, sites: moved)?.name == "GitHub")
+        #expect(SiteSearch.match("google.de", completion: nil, sites: moved)?.name == "Google Maps")
+    }
+
+    @Test(.bug("https://github.com/crabrowser/cra/discussions/2190"))
+    func aBuiltInSitesAddressIsCheckedSavedAndReset() throws {
+        var settings = AppSettings()
+        settings.setSiteSearchAddress("https://www.amazon.de/s?k=%s", forHost: "amazon.com")
+        let noQuery = settings.setSiteSearchAddress("https://www.amazon.fr/", forHost: "amazon.com")
+        let noWebAddress = settings.setSiteSearchAddress("ftp://amazon.fr/%s", forHost: "amazon.com")
+        #expect(noQuery == .noQuery && noWebAddress == .notAnAddress)
+        #expect(settings.siteSearchAddresses == ["amazon.com": "https://www.amazon.de/s?k=%s"])
+
+        let saved = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        #expect(saved.siteSearchAddresses == settings.siteSearchAddresses)
+        #expect(AppSettings().applyingSynced(settings.forSync()).siteSearchAddresses == settings.siteSearchAddresses)
+        #expect(UsageStats.unreportedSettings.contains("siteSearchAddresses"))
+        // Settings from before, a value of another kind, and a saved address that searches nothing.
+        for json in ["{}", #"{"siteSearchAddresses":3}"#] {
+            #expect(try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8)).siteSearchAddresses.isEmpty)
+        }
+        #expect(SiteSearch.sites(addresses: ["amazon.com": "https://www.amazon.de/", "gone.example": "https://gone.example/%s"]) == SiteSearch.all)
+
+        // Its own address typed back is the default, as Reset is.
+        settings.setSiteSearchAddress("https://www.amazon.com/s?k=%s", forHost: "amazon.com")
+        #expect(settings == AppSettings())
+        #expect(SiteSearch.match("amazon", completion: nil, sites: SiteSearch.sites(addresses: settings.siteSearchAddresses))?.homeURL == "https://amazon.com/")
     }
 
     /// The pref Chromium keeps the default in, read and written in its own keys.

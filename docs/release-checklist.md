@@ -45,6 +45,9 @@ built release app with a test profile. Note anything that fails in the release's
   `window-frame-adjust` scenario only checks that answer is in place; a test copy never crosses a display. After the drag, open a
   `<select>` on a page: its menu opens on the control, not a display's width away (21 Nov 2026). The
   `window-frame-after-move` scenario sends the window the server's report of such a move, not a real drag.
+- **Reload arrow on a 1x display:** run `CRA_TEST_SCREEN=<the 1x display's name> scripts/scenario.sh
+  sidebar-reload-drift` (it turns on Liquid Glass sidebar controls itself): the arrow stays centred in its button after a load and a reload (#1805). On a 2x
+  display the scenario passes without the fix too, and the nightly runs are at 2x.
 
 - **Library ▸ Spaces theme editor:** open and close the editor with a card’s brush on both sides
   of the screen. Check that the panel grows and shrinks from the edge facing the brush.
@@ -52,6 +55,8 @@ built release app with a test profile. Note anything that fails in the release's
 - **#155:** a space on Auto, with one colour or two, changes look when macOS switches between
   light and dark. A space on Light or Dark doesn't.
 - **#37:** over scrolling text, the sidebar stays blurred in every frame, with no hover.
+- **#2459:** with a translucent theme and Reduce transparency off, hovering a tab's × lights up only its square, no
+  taller patch. By eye: it never shows in a screenshot or recording.
 - **#83, #132:** activating the window shows a flat fill for a moment, never a sharp unblurred
   frame. In full screen a solid space sits on the wallpaper tint, not near-black.
 - **#156:** with Reduce transparency on, the sidebar is one flat colour across activations and
@@ -181,6 +186,9 @@ built release app with a test profile. Note anything that fails in the release's
   space's darkest tone. Recent open tabs show "Switch to Tab" before typing. Arrow through results
   and check every row's inks follow the selection; long titles truncate before the trailing action.
 
+- **#2320, resting drag:** with a real pointer, hold a tab still on the middle of a closed folder, then a file from the
+  Finder on a tab: each row lights up, blinks twice and opens after the Mac's own spring-loading wait. A scenario can't
+  rest a real pointer.
 - **#419/#422, insertion line:** drag a tab between two Today rows, then a page's link, with a real
   pointer, on a dark space and a light one: a hollow ring 2 pt before the favicons, then a line to 3 pt
   inside the row, near-white on dark. Put it next to Arc's on the same spaces; Arc's ink was measured
@@ -279,8 +287,9 @@ built release app with a test profile. Note anything that fails in the release's
   scenario never sees a real button or that key, so only this check proves the monitor does.
   With Options+'s own Back and Forward assignments (the gesture, an MX Ergo's default) the same
   holds: Console logs `Cra: mouse swipe back:`. In Split View the pane under the pointer goes back,
-  not the focused one, and a tab a link opened closes back to its opener. A test can't make a swipe
-  event, so only this check proves the swipe monitor.
+  not the focused one, and a tab a link opened stays open when it has nothing behind it, as in Arc (only
+  the toolbar's Back, ⌘[ and a two-finger swipe close it). The scenario `mouse-back-link-tab` sends both
+  the button and the swipe event; this check is that a real mouse and Options+ send those.
 - **#714:** ⌥← / ⌥→ typed on the keyboard reach the page: on a YouTube video with chapters they skip to the
   previous and next chapter, and the tab stays (Console: `Cra: mouse key back: left for the page, typed on the
   keyboard`). Then the #233 check above with Logi Options+'s ⌥← / ⌥→ keystrokes: they must still go back and
@@ -341,13 +350,28 @@ built release app with a test profile. Note anything that fails in the release's
 
 ### Peek, Little Window, Picture in Picture, split view, Capture
 
+- **Subtitles in Picture in Picture (Discussion #2485):** on YouTube and on Prime Video with Safari's Engine off, turn
+  subtitles on and start Picture in Picture: the line shows at the bottom of the window and keeps up with another tab in
+  front. `pip-subtitles` covers a text track and a player laying out its text as YouTube does; the real players change.
+- **#2400:** with Cra in full screen, a video in Picture in Picture on a desktop and another app in front, pinch and swipe
+  over the window before any click: a pinch does nothing, and the app keeps the keyboard (type while you swipe). Click the
+  window once, then pinch, slowly and fast: it resizes each time and the desktop stays. A second later Space and the arrow
+  keys still control the video. Click in the other app and type: the text goes there, and a pinch does nothing again.
+  Click the window, pinch and at once swipe to Cra's Space: you stay there. Close the video's tab while it is in Picture
+  in Picture: no `CraPinchHelper` is left in Activity Monitor. (`PictureInPicturePinchHelperTests` checks which touches
+  count and whose turn it is; only a trackpad sends the pinch.)
 - **#741:** with a video in Picture in Picture and another app in front, pinch over the window: nothing happens, as in
   Arc (macOS gives a pinch only to the app in front). Click the window once: Cra comes forward (its menu bar), no
   browser window shows even for a moment, and a pinch now resizes it, again and again. The other app's windows stay
   in front of Cra's browser window. Do it once from another app's full-screen Space too (#206): you stay on that Space.
   (`pip-pinch-background` checks the click's decision in a test copy, which never comes forward.)
+- **#2394:** with Cra in full screen and a YouTube video playing, swipe on the trackpad to a desktop, resize the Picture
+  in Picture window by a corner, and swipe back without a click: the video comes home. Once more with a slow swipe back.
+  One left alone comes home too, and one opened with the page's own button stays (#2017). (`WindowCoverageTests` checks
+  the decision; ⌃→ from a scenario brought Cra forward another way and the video home without the fix.)
 - **#2326:** with Dark websites on, Gmail in a light theme and in a picture theme is drawn dark, and YouTube's own
-  dark theme keeps its look with no flash as it loads (the fixture stands in for Gmail, which needs an account).
+  dark theme keeps its look with no flash as it loads (the fixture stands in for Gmail, which needs an account). In the
+  picture theme, scroll a newsletter with dark and white parts and resize the window: Gmail stays dark throughout.
 - **#1061:** play a YouTube video aloud, then switch away and back quickly a dozen times (about 1.5 s on the other tab,
   sometimes right after switching to another video). Every return puts the video back in the page, never "Playing in
   picture-in-picture" over a black player; if one ever sticks, `document.exitPictureInPicture()` in DevTools settles at
@@ -359,6 +383,12 @@ built release app with a test profile. Note anything that fails in the release's
   a normal tab, a pinned tab, a target=_blank link and a WebKit tab (a DRM site, whose page gets no posted click). With the switch off, ⌥⌘-click opens Split View (#298);
   with ⇧ or ⌃ down as well, it is another click. (`option-command-click-little-window` posts the click through
   the app's event queue; a click from the hardware, with the keys held on the keyboard, is this line.)
+- **Little Window opening:** with the pointer on a link in another app (Mail, Notes), click it and record the screen at
+  60 fps, once with Cra hidden and once with that app's window over Cra's browser window. The strip, "Open in" and a
+  blank page area grow together out of the pointer, in front of the other app's window from the first frame: five to
+  seven sizes on the way, none held longer than 50 ms, the full size within 150 ms of the first. The page loads at
+  full size and takes the keyboard. With Reduce Motion on, the window opens at full size. ⌥⌘N always shows its card
+  at its final size with the command bar in it.
 - **#435:** with Settings ▸ Links ▸ "Hide the Little Window toolbar until you need it" on, open a Little Window
   over another app and rest the pointer at its top edge: the bar and the traffic lights slide in over the page,
   which doesn't move; move down past the bar and they go. Open "Open in"'s list and the command bar from the bar:
@@ -398,8 +428,8 @@ built release app with a test profile. Note anything that fails in the release's
   player makes its video with `disablePictureInPicture`; the `webkit-pip-opted-out` scenario covers such
   a video on a fixture, this checks the real player and its FairPlay video.
 - **#357:** play an embedded YouTube video aloud on a blog (the player in an iframe), switch tabs:
-  it goes into Picture in Picture. A background test copy can't hand the iframe its key press,
-  before or after #357; the pip-leave-tab scenario covers a player in the page itself.
+  it goes into Picture in Picture. The `pip-opted-out-frame` scenario covers a player in another site's
+  frame on a fixture, pip-leave-tab one in the page itself; this checks YouTube's real embed.
 - **#357:** on crabrowser.app/folder with a 4-tab folder, Open All opens one tab and the toolbar's
   crossed-out windows button (or "Pop-ups Blocked" under the sidebar's address) shows; its menu
   opens the rest, and Always Allow Pop-ups from crabrowser.app lets the next Open All open all.
@@ -477,6 +507,9 @@ built release app with a test profile. Note anything that fails in the release's
   sidebar player shows the call's card (the tab's icon, a microphone and a camera). Its microphone
   mutes Meet and shows `mic.slash`; Meet's own mute button changes the card too; its camera turns
   Meet's camera off (`video.slash.fill`). Leaving the call removes the card.
+- **#2586:** in a real Meet call, share the entire screen with its sound (macOS 14.2 or later): macOS asks
+  once to let Cra record this Mac's audio. After Allow the others hear what the Mac plays, you still hear the
+  call, and the microphone keeps working. (CraCore checks the text macOS needs to ask; the answer is a person's.)
 - **#134:** with another app in front, the PiP edges show resize cursors, and a click on play
   doesn't move the window.
 - **#516:** on a trackpad, swipe the PiP with two fingers hard into each edge of the screen, into
@@ -521,6 +554,9 @@ built release app with a test profile. Note anything that fails in the release's
 
 ### Extensions and developer mode
 
+- **#2499:** with Dashlane installed and the Mac busy (a large build running), quit and reopen Cra, then click
+  Dashlane's icon: its popup shows in about a second. `ps -Ao pri,command | grep -- --extension-process` shows its
+  processes near 47, not 4.
 - **#203:** import a store extension from Arc, open a page, then reload the extension in
   `chrome://extensions`: it stays on and shows as from the Web Store. "Add to Chrome" puts
   nothing in `~/Downloads` and shows no save panel.
@@ -579,6 +615,9 @@ built release app with a test profile. Note anything that fails in the release's
   `filter-node-text-trusted-types` pin the wiring; only real YouTube shows whether uBlock Origin's current rules still
   win. If next videos stall again, check that uBO's script ran: `ytcfg.data_.INNERTUBE_CONTEXT.client.userAgent` gains
   a "; channel" marker once a stall is detected, and YouTube's `if (window.ytcsi)…js_ld` script starts with uBO's code.
+- **#2667:** signed in to YouTube on an account it checks for ad blockers (it picks them; most never see the check), a video
+  plays on Standard and on Strict instead of "Ad blockers violate YouTube's Terms of Service".
+  `ad-blocker-check-scriptlets` pins what uBlock Origin's rules do about it on a fixture.
 - **#1595:** signed in to Google, open a site with "Sign in with Google" (FedCM, the box at the page's top right).
   "Continue as <name>" is blue with white text while Cra is in front, and turns grey only with another app in front.
   `host-paints-active` pins the hidden window painting as active; only Google's real IdP shows the brand colours.
@@ -674,6 +713,15 @@ built release app with a test profile. Note anything that fails in the release's
   minutes. No grey pane flashes and Stage Manager shows no window coming and going. After a
   minute pass, the GPU helper's footprint (`footprint -p <pid>`) still drops as the hidden tabs
   let go of their tiles (#195: 20 tabs, 386 → about 235 MB).
+- **#2596, Mission Control with Stage Manager (macOS 27, and once with two displays):** Stage Manager on, another
+  app's window in front and Cra's in the strip. Open Mission Control and pick Cra's window, ten times, and a Little
+  Window the same way: it comes in front every time, not only Cra's name in the menu bar. `link-that-never-comes`
+  pins the rule with Mission Control open; only a real pick shows macOS's own order. Then click Cra in the strip, ten
+  times: it comes out once, and doesn't fly back in first. Else see "coming forward" in cra.log.
+- **#2673, the shadow and the Dock (macOS 27.3 or later):** a Cra window with a see-through theme, minimized with ⌘M and
+  brought back with a click in the Dock, five times. The shadow grows out of the Dock with the window and never stands
+  there first, and nothing flickers a second later: the light line at the window's edge stays as bright as it was
+  (`window-rim-macos27`). macOS 26 never showed it; `window-shadow-dock` pins the rest.
 - **#308:** in full screen, drag the toolbar, the sidebar's top strip and the page's margin by
   hand. The window stays put. With the sidebar hidden, the pointer at the top of the screen
   reveals the title bar with the traffic lights in it. The `fullscreen-window-chrome` scenario
@@ -694,6 +742,14 @@ built release app with a test profile. Note anything that fails in the release's
   name, as Chrome's and Safari's web apps do, and clicking it opens the site. A site allowed before the update gets
   Chrome's prompt to turn its notifications on in macOS when its window comes forward. The `web-app-notification-icon`
   scenario checks that Chrome hands the notification to the site's launcher; only a real Mac shows the banner.
+- **#2334, installed sites' apps on their own:** on a release build with a site installed as an app (Fastmail), open it,
+  then quit Cra with ⌘Q and once more with the Dock icon's Quit: the app's window stays and keeps working, Cra's icon
+  leaves the Dock and its browser windows go (⌘Q asks "Quit Cra?" first, as ever). Close the app's window: Cra is no
+  longer running (Activity Monitor). With
+  Cra quit, open the app from Applications ▸ Cra Apps: only the app's icon shows in the Dock, never Cra's (not even for
+  a moment), and opening Cra from Applications brings its icon and windows back. Log out with the app open: Cra and the
+  app both quit, no question in the way. The `web-app-outlives-quit` and `web-app-launch-no-dock-icon` scenarios start
+  Cra as a launcher would and quit it from its menu; only a real Mac shows the Dock and LaunchServices' launch.
 
 ### Notify Me
 
@@ -901,6 +957,11 @@ built release app with a test profile. Note anything that fails in the release's
   again). Needs a phone for WebKit's compile time and the real list: CraCore's
   `AddedListRulesTests` compile a list of EasyList's shape on the Mac, and
   `testAnAddedListsPathRuleStopsAScriptFromAnUnlistedDomain` pins a served list in the simulator.
+
+- **#2641, a paywall list:** on a real iPhone, add the Bypass Paywalls Clean filter under Default Site
+  Settings ▸ Block Lists. Its row counts most of its rules as rules in use, and a site it names shows the
+  article after a reload. Needs the real list and sites: `ListPageRulesTests` and the UI test
+  `testAnAddedListsScriptletsAndTextRulesRunOnThePage` pin the rules on made-up ones.
 
 - **PR #827, the filter helper's new permissions on an existing profile:** update a Mac from the previous
   release, with EasyList (or any list with network rules) on in Settings ▸ Privacy ▸ Block lists. After

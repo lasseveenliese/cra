@@ -24,7 +24,7 @@ public enum DownloadMenu {
             case .movie: L10n.tr("Movie")
             case .audio: L10n.tr("Audio")
             case .zip: L10n.tr("Zip Archive")
-            case .archive: L10n.tr("Archive")
+            case .archive: L10n.lookup(L10n.key("Archive file type"), english: L10n.tr("Archive"))
             }
         }
 
@@ -81,6 +81,15 @@ public enum QuitPrompt: Equatable, Sendable {
         guard source != .relaunch, source != .agentsDone else { return .none }
         if downloadsRunning { return .downloadsInProgress }
         return warnBeforeQuitting && source == .appMenu ? .confirmQuit : .none
+    }
+
+    /// What a quit that leaves Cra running for the installed sites' apps (MenuBarMode.stayForApps, #2334) asks first. To
+    /// the person it is a quit, so ⌘Q asks as Warn before quitting says. Downloads go on in the Cra that stays, except an
+    /// incognito window's: they end with its session, so those are asked about. A Cra an agent's bridge opened is hidden
+    /// and never asks.
+    public static func beforeStayingForApps(source: MenuBarMode.QuitSource, incognitoDownloadsRunning: Bool,
+                                            warnBeforeQuitting: Bool) -> QuitPrompt {
+        on(source: source, downloadsRunning: incognitoDownloadsRunning, warnBeforeQuitting: warnBeforeQuitting)
     }
 
     /// The key that answers this question with Quit while it shows: ⌘Q again, as Arc's "Quit Arc?" takes it (Arc 1.17x,

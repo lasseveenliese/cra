@@ -60,8 +60,12 @@ public struct L10nCatalog: @unchecked Sendable {
     /// The text for `english` in this language: its translation filled with its values, else the English.
     public func text(_ english: L10nString) -> String {
         if isPseudo { return L10nFormat.fill(L10nPseudo.transform(english.key), english.args) ?? english.english }
-        if let translated = strings[english.key], let filled = L10nFormat.fill(translated, english.args) { return filled }
-        return english.english
+        return translation(of: english) ?? english.english
+    }
+
+    /// `english`'s own translation with its values, nil without one.
+    func translation(of english: L10nString) -> String? {
+        strings[english.key].flatMap { L10nFormat.fill($0, english.args) }
     }
 
     /// The text for English that was written somewhere else (a command's name, a settings row's title): its
@@ -69,7 +73,31 @@ public struct L10nCatalog: @unchecked Sendable {
     public func lookup(_ english: String) -> String {
         // Text already in the pseudo-language (a row given L10n.tr's text, then looked up where it shows) stays once.
         if isPseudo, L10nPseudo.isPseudo(english) { return english }
-        return text(L10nString(stringLiteral: english))
+        let literal = L10nString(stringLiteral: english)
+        // A numbered name ("Go to Space 3", from `L10n.key("Go to Space \(n)")`) has the number where its key has
+        // `%@` (#2389).
+        // English has no translations, and Settings sorts its shortcuts by lookup: skip building the key there.
+        if !isPseudo, !strings.isEmpty, strings[literal.key] == nil, let numbered = Self.numbered(english), strings[numbered.key] != nil {
+            return text(numbered)
+        }
+        return text(literal)
+    }
+
+    /// `english` with each run of digits as a value: "Go to Space 3" is key "Go to Space %@" with "3".
+    private static func numbered(_ english: String) -> L10nString? {
+        var key = "", args: [String] = [], digits = ""
+        for c in english {
+            if c.isASCII, c.isNumber { digits.append(c); continue }
+            if !digits.isEmpty { key += "%@"; args.append(digits); digits = "" }
+            key += c == "%" ? "%%" : String(c)
+        }
+        if !digits.isEmpty { key += "%@"; args.append(digits) }
+        return args.isEmpty ? nil : L10nString(key: key, args: args)
+    }
+
+    /// The translation of `key`, else `english`: for a word that needs a translation of its own (L10n.lookup).
+    public func lookup(_ key: String, english: String) -> String {
+        isPseudo ? lookup(english) : strings[key] ?? english
     }
 
     /// Counted text, as `%lld tabs` with `count`: the language's `.stringsdict` form for that count, else English's,

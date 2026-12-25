@@ -27,7 +27,7 @@ struct GeneralPage: View {
                 .frame(maxWidth: .infinity)
             }
             .settingsSearchTarget("Address bar")
-            SettingsFootnote("\(KeyBindingRegistry.shared.action("toggleToolbar")?.primary?.display ?? "⇧⌘D") switches it too.")
+            SettingsFootnote(L10n.tr("\(KeyBindingRegistry.shared.action("toggleToolbar")?.primary?.display ?? "⇧⌘D") switches it too."))
 
             // Victor, 4 Dec 2026, after Dia (not in Arc): what ⌘T opens (CraCore HomePage). Only Home Page shows the page, in
             // a window with no tab too; Command Bar is Arc throughout (Victor, 12 Dec 2026).
@@ -79,7 +79,7 @@ struct GeneralPage: View {
                 SettingsPlainRow("Search engine",
                                  detail: store.profiles.isEmpty
                                      ? L10n.tr("What the command bar searches with.")
-                                     : L10n.tr("What \(store.defaultProfileName ?? "Default") searches with. Profiles sets the rest."),
+                                     : L10n.tr("What \(store.profileName(nil)) searches with. Profiles sets the rest."),
                                  trailing: { SearchEnginePicker(store: store, profileID: nil) })
                 SettingsCardDivider()
                 SettingsPlainRow("Web engine", detail: webEngine == .chromium
@@ -88,6 +88,16 @@ struct GeneralPage: View {
                                  trailing: {
                     WebEngineMenu(engine: Binding(get: { webEngine }, set: { webEngine = $0; PageEngines.setDefaultEngine($0) }))
                         .fixedSize()
+                })
+                SettingsCardDivider()
+                // Not in Arc (#2539): Cra's own words in another language than the Mac's.
+                SettingsPlainRow("Language", detail: "Websites keep their own language.", trailing: {
+                    HStack(spacing: 8) {
+                        if CraLocalization.needsRestart(chosen: store.settings.language) {
+                            Button(L10n.tr("Restart Cra")) { (NSApp.delegate as? AppDelegate)?.relaunch() }
+                        }
+                        LanguageMenu(language: $store.settings.language).fixedSize()
+                    }
                 })
             }
 
@@ -109,7 +119,7 @@ struct GeneralPage: View {
             }
             if let error { SettingsFootnote(error).foregroundStyle(.red) }
         }
-        .onAppear { system.refresh() }
+        .onAppear { system.refreshSoon() }
     }
 }
 
@@ -120,9 +130,17 @@ struct AddressBarTile: View {
     let placement: AddressBarPlacement
     @Binding var selection: AddressBarPlacement
 
+    /// VoiceOver's name for the tile: a whole sentence for each, as a language can't always lower-case one into another.
+    private var spoken: String {
+        switch placement {
+        case .sidebar: L10n.tr("\(placement.title): the address bar at the top of the sidebar")
+        case .toolbar: L10n.tr("\(placement.title): the address bar in a toolbar above the page")
+        }
+    }
+
     var body: some View {
         PictureChoiceTile(group: "Address bar", title: placement.title, detail: placement.detail,
-                          label: "\(placement.title): the address bar \(placement.detail.lowercased())",
+                          label: spoken,
                           selected: selection == placement, choose: { selection = placement }) {
             if placement == .toolbar { SettingsArt.addressBarToolbar } else { SettingsArt.addressBarSidebar }
         }
@@ -140,7 +158,7 @@ private struct NewTabOpensTile: View {
         case .homePage: (L10n.tr("Home Page"), L10n.tr("A New Tab with search, as in Dia"), L10n.tr("a New Tab with the home page"))
         case .webPage: (L10n.tr("Web Page"), L10n.tr("A page or an extension’s"), L10n.tr("a new tab with your page"))
         }
-        PictureChoiceTile(group: "New tab opens", title: title, detail: detail, label: "\(title): ⌘T opens \(opens)",
+        PictureChoiceTile(group: "New tab opens", title: title, detail: detail, label: L10n.tr("\(title): ⌘T opens \(opens)"),
                           selected: selection == choice, choose: { selection = choice }) {
             switch choice {
             case .commandBar: SettingsArt.newTabCommandBar

@@ -54,7 +54,7 @@ final class LibraryView: NSView {
         rail.onPick = { actions.showLibrary($0) }
         rail.onBack = { actions.closeLibrary() }
         rail.onGift = { actions.shareCra() }
-        rail.pageMenu = { [store, weak self] p in LibraryListView.pageMenu(p, store: store, profile: (self?.window?.windowController as? MainWindowController)?.profileDirectoryName) }
+        rail.pageMenu = { [store, weak self] p in LibraryListView.pageMenu(p, store: store, profile: (self?.window?.windowController as? MainWindowController)?.profileDirectoryName, window: self?.window) }
         list.onEscape = { [weak self] in self?.escapeInLibrary() }
         addSubview(rail)
         addSubview(list)
@@ -86,8 +86,18 @@ final class LibraryView: NSView {
     /// Scenarios: see LibraryListView.debugRestore.
     func debugRestore(_ text: String) -> String { list.debugRestore(text) }
 
+    /// Scenarios: the Media grid's files, a tile's menu and its preview (LibraryListView).
+    var debugMediaFiles: [MediaLibrary.File] { list.debugMediaFiles }
+    func debugMediaIntroduction(close: Bool) -> String { list.debugMediaIntroduction(close: close) }
+    func debugMediaMenu(_ name: String) -> NSMenu? { list.debugMediaMenu(name) }
+    func debugDownloadClick(_ name: String) -> Bool { list.debugDownloadClick(name) }
+    func debugMediaPreview(_ name: String) -> Bool { list.debugMediaPreview(name) }
+
     /// Scenarios (#2320): see LibraryListView.debugFilterChip.
     func debugFilterChip(_ id: String) -> String { list.debugFilterChip(id) }
+
+    /// Scenarios (#2320): the menu of that page's button on the rail.
+    func debugPageMenu(_ page: LibraryPage) -> NSMenu? { rail.pageMenu(page) }
 
     private func pageChanged() {
         let wasShowingSpaces = list.isHidden
@@ -590,6 +600,23 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
         return "closed=\(closed.joined(separator: ",")) places=\(places.joined(separator: ",")) rows=\(shown)"
     }
 
+    /// Scenarios: the files the Media grid shows, newest first.
+    var debugMediaFiles: [MediaLibrary.File] {
+        rows.flatMap { row -> [MediaLibrary.File] in if case .media(let files) = row { files } else { [] } }
+    }
+
+    /// Scenarios: a Media tile's menu, as its right-click opens it, or its preview, as a click opens it.
+    func debugMediaMenu(_ name: String) -> NSMenu? {
+        debugMediaFiles.first { $0.name == name }.map { MediaMenu.make(for: $0, store: store) }
+    }
+
+    func debugMediaPreview(_ name: String) -> Bool {
+        let files = debugMediaFiles
+        guard let window, let index = files.firstIndex(where: { $0.name == name }) else { return false }
+        MediaPreviewController.shared.show(files, at: index, from: nil, over: window) { nil }
+        return true
+    }
+
     /// Scenarios: the archived row whose address holds `text`, its Restore pressed as the button's click sends it.
     func debugRestore(_ text: String) -> String {
         guard let i = rows.firstIndex(where: { if case .archived(let e) = $0 { return e.item.tab?.url.contains(text) == true } else { return false } })
@@ -670,6 +697,7 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
 
     deinit {
         if let scrollHover { NotificationCenter.default.removeObserver(scrollHover) }
+        if let mediaHiddenObserver { NotificationCenter.default.removeObserver(mediaHiddenObserver) }
         // Its files and its walk, if one waits, are no one's now.
         let page = mediaPage
         Task { @MainActor in MediaScanner.shared.forget(page) }
@@ -682,7 +710,9 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
     func focusSearch() {
         DispatchQueue.main.async { [weak self] in
             guard let self, let w = self.window else { return }
-            w.makeFirstResponder(self.field)
+            // Media's first visit has no search yet, and Spaces hides it: the window takes the keys from the page, so Esc
+            // still leaves the Library, and ⌘Z brings a deleted space back instead of undoing in a field no one sees (#2320).
+            w.makeFirstResponder(self.mediaCard?.isHidden == false || self.isHiddenOrHasHiddenAncestor ? nil : self.field)
         }
     }
 
@@ -699,6 +729,7 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
             _ = EaselFiles.Changes.shared.count
             _ = store.settings.mediaLibraryEnabled
             _ = store.settings.mediaFolders
+            _ = MediaIntroduction.shared.closed
         } onChange: { [weak self] in
             Task { @MainActor in self?.observe() }
         }
@@ -710,13 +741,18 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
     private func reload(pageChanged: Bool = false) {
         var out: [Row] = []
         mediaCard?.isHidden = true
+        searchBox.alphaValue = 1
+        if page != .media || !store.settings.mediaLibraryEnabled { MediaScanner.shared.rest(mediaPage) }
         switch page {
         case .media:
-            guard store.settings.mediaLibraryEnabled else {
+            switch mediaContent {
+            case .files: break
+            case .introduction:
                 showMediaCard()
                 empty.show(symbol: "photo.on.rectangle", title: "", detail: nil)
-                break
+            case .nothing: showEmptyMedia(scanned: [])
             }
+            guard mediaContent == .files else { break }
             // Read again whenever the page shows, a search changes or the folders change; the scan is
             // cheap, off the main thread, and reads only the folders ticked.
             // The search goes into the scan, so it finds what is older than the newest 500 too.
@@ -729,9 +765,7 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
             let all = MediaScanner.shared.files(for: mediaPage)
             let shown = MediaLibrary.shown(all, query: query, hidden: Set(store.settings.mediaHidden))
             out = MediaLibrary.rows(shown).map { .media($0) }
-            let state = MediaLibrary.emptyState(scanned: all, query: query)
-            empty.show(symbol: "photo.on.rectangle", title: state.title,
-                       detail: state.explains ? L10n.tr("Screenshots, pictures and videos in the folders you show appear here.") : nil)
+            showEmptyMedia(scanned: all)
         case .downloads:
             // Running, failed and cancelled downloads too, as in the tray (#245).
             let all = DownloadHistory.shared.library(query: "", incognito: incognito)
@@ -780,7 +814,7 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
         rows = out
         needsLayout = true
         let wasHidden = empty.isHidden
-        empty.isHidden = !out.isEmpty || (page == .media && !store.settings.mediaLibraryEnabled)
+        empty.isHidden = !out.isEmpty || (page == .media && mediaContent == .introduction)
         if empty.isHidden {
             empty.cancelAppearance()
         } else if wasHidden || pageChanged {
@@ -813,10 +847,7 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
     private func configure(_ cell: BoostRowCell, for boost: Boost) {
         cell.show(boost, icon: boostIcon(boost), ink: colors.isDark ? .white : .black,
                   hoverFill: colors.hoverFill, tint: switchTint, knob: switchKnob)
-        cell.open = { [store, actions] in
-            _ = store.createTab(url: "https://\(boost.host)/", select: true)
-            actions.closeLibrary()
-        }
+        cell.open = { [actions] in actions.openBoost(boost) }
     }
 
     private func refresh() {
@@ -830,23 +861,44 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
         menuGlyph.contentTintColor = label
         filterLabel.textColor = label
         empty.ink = ink
+        if let mediaCard, mediaCard.rootView.dark != colors.isDark { mediaCard.rootView.dark = colors.isDark }
     }
 
-    /// Arc's opt-in card, over the page until Show Media is pressed.
+    private var mediaContent: MediaLibrary.Content {
+        MediaLibrary.content(enabled: store.settings.mediaLibraryEnabled, introductionClosed: MediaIntroduction.shared.closed)
+    }
+
+    private func showEmptyMedia(scanned: [MediaLibrary.File]) {
+        let state = MediaLibrary.emptyState(scanned: scanned, query: query)
+        empty.show(symbol: "photo.on.rectangle", title: state.title,
+                   detail: state.explains ? L10n.tr("Screenshots, pictures and videos in the folders you show appear here.") : nil)
+    }
+
+    /// Scenarios (#2320): what Media shows, its introduction's × pressed first with `close`.
+    func debugMediaIntroduction(close: Bool) -> String {
+        guard page == .media else { return "not media" }
+        if close { mediaCard?.rootView.close() }
+        let card = mediaCard?.isHidden == false
+        return "card=\(card ? 1 : 0) empty=\(empty.isHidden ? "-" : empty.debugTitle) search=\(searchBox.alphaValue)"
+    }
+
+    /// Arc's opt-in card, over the page until Show Media or its × is pressed.
     private func showMediaCard() {
-        let card = MediaOptInCard(dark: colors.isDark) { [store] in store.settings.mediaLibraryEnabled = true }
+        let card = MediaOptInCard(dark: colors.isDark, close: { MediaIntroduction.shared.closed = true }) { [store] in store.settings.mediaLibraryEnabled = true }
         if let mediaCard { mediaCard.rootView = card } else {
             let host = NSHostingView(rootView: card)
             addSubview(host)
             mediaCard = host
         }
         mediaCard?.isHidden = false
+        searchBox.alphaValue = 0.5
         needsLayout = true
     }
 
     private static func grouped<T>(_ items: [T], date: KeyPath<T, Date>) -> [(String, [T])] {
         let cal = Calendar.current
         let df = DateFormatter()
+        df.locale = L10n.dateLocale()
         df.dateStyle = .medium
         var order: [String] = []
         var groups: [String: [T]] = [:]
@@ -866,11 +918,12 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
         let w = bounds.width
         menuButton.isHidden = !hasFilter || filtering
         searchBox.isHidden = filtering
-        let fw: CGFloat = 73
+        let labelSize = filterLabel.attributedStringValue.size()
+        let fw = LibraryFilterButton.filter.width(labelWidth: labelSize.width, availableWidth: w - 18)
         searchBox.frame = NSRect(x: 7, y: LibraryMetrics.searchTop, width: max(0, w - 7 - 8 - (hasFilter ? 3 + fw : 0)), height: LibraryMetrics.searchHeight)
         menuButton.frame = NSRect(x: w - 8 - fw, y: searchBox.frame.minY, width: fw, height: searchBox.frame.height)
         let labelHeight = ceil(filterLabel.intrinsicContentSize.height)
-        filterLabel.frame = NSRect(x: 27, y: (36 - labelHeight) / 2, width: fw - 27 - 8, height: labelHeight)
+        filterLabel.frame = NSRect(x: 27, y: (36 - labelHeight) / 2, width: max(0, fw - 35), height: labelHeight)
         let gw = searchGlyph.image?.size.width ?? 18
         searchGlyph.frame = NSRect(x: 13, y: 0, width: gw, height: 36)
         let fh = ceil(field.intrinsicContentSize.height)
@@ -915,11 +968,8 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
         }
         empty.frame = scroll.frame
-        if let card = mediaCard {
-            let size = card.fittingSize
-            card.frame = NSRect(x: ((w - size.width) / 2).rounded(), y: max(56, ((bounds.height - size.height) / 2).rounded()),
-                                width: size.width, height: size.height)
-        }
+        let start = searchBox.frame.maxY + 10
+        mediaCard?.frame = NSRect(x: 0, y: start, width: w, height: max(0, bounds.height - start))
     }
 
     // MARK: Search
@@ -958,7 +1008,7 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
 
     /// A rail button's right-click: Media's folders (Arc's Library button menu), and what Cra's ⋯
     /// held before Arc's Filter took its place (Open Downloads Folder, Clear Archive).
-    static func pageMenu(_ page: LibraryPage, store: SidebarStore, profile: String?) -> NSMenu? {
+    static func pageMenu(_ page: LibraryPage, store: SidebarStore, profile: String?, window: NSWindow?) -> NSMenu? {
         switch page {
         case .media: return mediaFoldersMenu(store)
         case .downloads:
@@ -970,7 +1020,7 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
         case .archive:
             let m = NSMenu()
             m.autoenablesItems = false
-            MenuItems.add(m, L10n.tr("Clear Archive"), enabled: !store.archive.isEmpty) { store.clearArchive() }
+            MenuItems.add(m, L10n.tr("Clear Archive"), enabled: !store.archive.isEmpty) { SidebarMenus.confirmClearArchive(store, in: window) }
             return m
         default: return nil
         }
@@ -1116,12 +1166,14 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
         case .download(let e):
             let v = tableView.makeView(withIdentifier: .init("item"), owner: nil) as? LibraryItemCell ?? LibraryItemCell()
             v.identifier = .init("item")
+            v.previewDownload = { [weak self] in self?.previewDownload($0, from: $1) ?? false }
             v.showDownload(e, colors: colors)
             return v
         case .archived(let e):
             let v = tableView.makeView(withIdentifier: .init("item"), owner: nil) as? LibraryItemCell ?? LibraryItemCell()
             v.identifier = .init("item")
             v.showArchived(e, icon: favicons.image(forKey: e.item.tab?.faviconKey), colors: colors,
+                           preview: { [actions] in actions.previewArchived(e) },
                            restore: { [actions] in actions.restoreArchived(e.id) },
                            remove: { [store] in store.removeFromArchive(e.id) })
             return v
@@ -1129,6 +1181,34 @@ private final class LibraryListView: NSView, NSTextFieldDelegate, NSTableViewDat
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+    /// A click on a download: a picture grows out of its row into Media's preview, as in Arc (#2320).
+    private func previewDownload(_ entry: DownloadHistory.Entry, from tile: NSRect?) -> Bool {
+        guard let window, FileManager.default.fileExists(atPath: entry.path) else { return false }
+        let pictures = DownloadPreview.pictures(in: downloads)
+        guard let index = pictures.firstIndex(where: { $0.path == entry.path }) else { return false }
+        MediaPreviewController.shared.show(pictures, at: index, from: tile, over: window, hide: { [weak self] file in
+            if let row = self?.downloads.first(where: { $0.path == file.path }) { DownloadHistory.shared.hide(row) }
+        }) { [weak self] in
+            self?.downloadCell(entry.path)?.tileOnScreen
+        }
+        return true
+    }
+
+    private var downloads: [DownloadHistory.Listed] { rows.compactMap { if case .download(let d) = $0 { return d } else { return nil } } }
+
+    private func downloadCell(_ path: String) -> LibraryItemCell? {
+        rows.firstIndex { if case .download(.finished(let e)) = $0 { return e.path == path } else { return false } }
+            .flatMap { table.view(atColumn: 0, row: $0, makeIfNecessary: false) as? LibraryItemCell }
+    }
+
+    /// Scenarios (#2320): the download of that name clicked, an app it would open in named in cra.log instead.
+    func debugDownloadClick(_ name: String) -> Bool {
+        LibraryItemCell.openInApp = { CraLog.note("library download opens \($0.lastPathComponent) in its app") }
+        guard let row = downloads.first(where: { $0.name == name }), let cell = downloadCell(row.path) else { return false }
+        cell.click()
+        return true
+    }
 
     /// Library ▸ Easels ▸ Delete: asked first (its drawing and pictures go), its tabs close.
     private func deleteEasel(_ e: EaselEntry) {
@@ -1173,8 +1253,10 @@ extension LibraryListView: NSMenuDelegate {
                 BoostStore.shared.update(current)
             }
         case .boost(let b):
-            // Arc 1.172.1: Rename (in place) and Delete.
+            // Arc 1.172.1: Rename (in place) and Delete. Edit is Cra's own: what a click on the row does (Discussion #2358).
             let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? BoostRowCell
+            let openBoost = actions.openBoost
+            MenuItems.add(menu, L10n.tr("Edit Boost…")) { openBoost(b) }
             MenuItems.add(menu, L10n.tr("Rename")) { cell?.beginRename() }
             // Cra's own: the boost's look in a crabrowser.app link (SharedBoost), like Share Folder….
             let toast = actions.showToast
@@ -1248,6 +1330,8 @@ private final class LibraryItemCell: NSView, NSDraggingSource {
     private var download: DownloadHistory.Entry?
     private var isDownloadRow = false
     private var restore: (() -> Void)?
+    /// A click on an archived tab's row, clear of its buttons: its page in a Peek, as in Arc (#2320).
+    private var preview: (() -> Void)?
     /// An archived tab's hover buttons (Arc 1.172.1): the bin removes it from the archive, the
     /// curved arrow brings it back.
     private var remove: (() -> Void)?
@@ -1308,12 +1392,14 @@ private final class LibraryItemCell: NSView, NSDraggingSource {
 
     override var isFlipped: Bool { true }
 
-    func showArchived(_ e: ArchivedItem, icon image: NSImage?, colors: SidebarColors, restore: @escaping () -> Void, remove: @escaping () -> Void) {
+    func showArchived(_ e: ArchivedItem, icon image: NSImage?, colors: SidebarColors, preview: @escaping () -> Void,
+                      restore: @escaping () -> Void, remove: @escaping () -> Void) {
         self.colors = colors
         download = nil
         listed = nil
         isDownloadRow = false
         progressBadge.isHidden = true
+        self.preview = preview
         self.restore = restore
         self.remove = remove
         let ink: NSColor = colors.isDark ? .white : .black
@@ -1336,6 +1422,7 @@ private final class LibraryItemCell: NSView, NSDraggingSource {
         self.colors = colors
         isDownloadRow = true
         self.listed = listed
+        preview = nil
         restore = nil
         remove = nil
         let ink: NSColor = colors.isDark ? .white : .black
@@ -1463,8 +1550,21 @@ private final class LibraryItemCell: NSView, NSDraggingSource {
             if let menu = downloadMenu() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
             return
         }
-        if let download { NSWorkspace.shared.open(URL(fileURLWithPath: download.path)) } else if !isDownloadRow { restore?() }
+        if !restoreButton.isHidden, restoreButton.frame.contains(p) { restore?(); return }
+        click()
     }
+
+    /// A finished picture in the Library's preview; false leaves the file to its app.
+    var previewDownload: ((DownloadHistory.Entry, NSRect?) -> Bool)?
+    /// Scenarios put a note in its place, so no app opens over the user's.
+    static var openInApp: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    func click() {
+        guard let download else { preview?(); return }
+        if previewDownload?(download, tileOnScreen) != true { Self.openInApp(URL(fileURLWithPath: download.path)) }
+    }
+
+    var tileOnScreen: NSRect? { window?.convertToScreen(tile.convert(tile.bounds, to: nil)) }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         context == .outsideApplication ? [.copy, .generic] : .copy
@@ -1514,6 +1614,7 @@ private final class LibraryEmptyView: NSView {
     var ink = NSColor.white { didSet { refresh() } }
     private let glyph = NSImageView()
     private let title = NSTextField.sidebarLabel(size: 17, weight: .semibold)
+    var debugTitle: String { title.stringValue }
     private let detail = NSTextField(wrappingLabelWithString: "")
 
     override init(frame: NSRect) {

@@ -13,6 +13,7 @@ enum PerfTests {
     @MainActor static let tests: [(name: String, run: @MainActor () -> Void)] = [
         ("availableFilesystemCapacityIsSampled", { availableFilesystemCapacityIsSampled() }),
         ("cpuSamplesDoNotAccumulateHostReferences", { cpuSamplesDoNotAccumulateHostReferences() }),
+        ("aHelpersArgumentsAreReadCheaply", { aHelpersArgumentsAreReadCheaply() }),
         ("stallsAreRecordedWithTheirBreadcrumbs", { stallsAreRecordedWithTheirBreadcrumbs() }),
         ("aHangIsWrittenWhileItLastsWithItsStack", { aHangIsWrittenWhileItLastsWithItsStack() }),
         ("aSessionThatNeverQuitIsAbnormalNextLaunch", { aSessionThatNeverQuitIsAbnormalNextLaunch() }),
@@ -28,6 +29,7 @@ enum PerfTests {
         ("pausingStopsSamplingAndWatchdogUntilResumed", { pausingStopsSamplingAndWatchdogUntilResumed() }),
         ("unchangedBlackBoxSkipsWritesUntilStateChanges", { unchangedBlackBoxSkipsWritesUntilStateChanges() }),
         ("rotateKeepsCurrentSessionHangFiles", { rotateKeepsCurrentSessionHangFiles() }),
+        ("idleWatchdogParksWhenRunLoopSleeps", { idleWatchdogParksWhenRunLoopSleeps() }),
     ]
 
     /// No arguments: every test, one after another. `--list`: their names. A name: that test only.
@@ -113,6 +115,30 @@ enum PerfTests {
         let before = references()
         for _ in 0..<32 { _ = sampler.read(dataFolder: root) }
         expect(references() == before, "CPU samples keep the host port reference count steady")
+    }
+
+    /// A new helper's `--type=` out of arguments as long as Chromium's, from a real process. Splitting them all into
+    /// Strings was most of the recorder's cost in a short run (22 Dec 2026). The fastest of 50 reads, so a busy Mac
+    /// doesn't count.
+    static func aHelpersArgumentsAreReadCheaply() {
+        let helper = Process()
+        // Not /bin/sh: it execs /bin/bash in its first milliseconds, and the arguments can't be read during that.
+        helper.executableURL = URL(fileURLWithPath: "/bin/bash")
+        helper.arguments = ["-c", "sleep 30; :", "helper"] + (0..<100).map { "--enable-features=SomeFeatureOfChromium\($0)" }
+            + ["--utility-sub-type=audio.mojom.AudioService", "--type=utility"]
+        do { try helper.run() } catch { expect(false, "started a process to read: \(error)"); return }
+        defer { helper.terminate() }
+        let pid = helper.processIdentifier
+        expect(PerfProcessSampler.chromiumType(of: pid) == "utility", "a helper's type read from its arguments")
+        expect(PerfProcessSampler.argument("--utility-sub-type=", of: pid) == "audio.mojom.AudioService", "and its service")
+        expect(PerfProcessSampler.argument("--no-such=", of: pid) == nil, "an argument it doesn't have")
+        let fastest = (0..<50).map { _ in
+            let start = MainLoopObserver.threadCPU()
+            _ = PerfProcessSampler.chromiumType(of: pid)
+            return Double(MainLoopObserver.threadCPU() &- start) / 1e6
+        }.min()!
+        print("  a helper's type read in \(fastest) ms")
+        expect(fastest < 0.08, "reading a helper's type takes \(fastest) ms")
     }
 
     // promise: #91
@@ -201,7 +227,9 @@ enum PerfTests {
         expect(hang.map { $0.endedMs ?? 0 >= 1000 } == true, "and how long it was in the end (\(hang?.endedMs ?? -1))")
         expect(hang?.stack.contains { $0.contains("busyMainThreadForPerfTest") } == true,
                "with the main thread's stack from sample (\(hang?.stackNote ?? "")): \(hang?.stack.prefix(6) ?? [])")
-        expect(hang?.stack.contains { $0.contains("/Users") || $0.contains("0x") } == false, "no paths or addresses")
+        // A frame without a name keeps its offset in its image, `Cra+0x41c` (#2426): that is no address.
+        let leaks = hang?.stack.filter { $0.contains("/Users") || $0.replacingOccurrences(of: "+0x", with: "+").contains("0x") }
+        expect(leaks == [], "no paths or addresses: \(leaks ?? [])")
         let r = report()
         expect(r?.mainThread.hangs == 1 && r?.events.first?.kind == "hang", "counted as a hang")
         PerfRecorder.quit()
@@ -548,6 +576,40 @@ enum PerfTests {
         try? Data("{}".utf8).write(to: currentFirst)
         firstLaunch.rotate(keepingHangsOf: nil, currentSession: "first001")
         expect(fm.fileExists(atPath: currentFirst.path), "current session hang survives rotation with no previous session")
+    }
+
+    @MainActor static func idleWatchdogParksWhenRunLoopSleeps() {
+        var looks = 0
+        var hangs = 0
+        var keepWatching = false
+        let observer = MainLoopObserver(
+            stallMs: 60_000, slowMs: 60_000, hangMs: 300,
+            onStall: { _, _, _ in }, onSlow: { _, _, _ in },
+            onHang: { _, _, _ in hangs += 1 },
+            onWatch: { looks += 1 },
+            keepWatching: { keepWatching }
+        )
+        observer.start()
+        spin(0.05)
+        let beforeIdle = looks
+        RunLoop.main.run(until: Date().addingTimeInterval(1.4))
+        let idleLooks = looks - beforeIdle
+        expect(idleLooks <= 1, "watchdog parks while main run loop sleeps (\(idleLooks) looks in 1.4 s)")
+
+        // The watchdog looks half a second after it wakes, later on a busy Mac: the main thread hangs until that look.
+        DispatchQueue.main.async {
+            let limit = Date().addingTimeInterval(5)
+            while hangs == 0, Date() < limit { usleep(10_000) }
+        }
+        spin(0.9)
+        expect(hangs >= 1, "parked watchdog wakes on pass entry and catches hangs (\(hangs))")
+
+        keepWatching = true
+        let beforeKept = looks
+        DispatchQueue.main.async {}
+        expect(waitUntil { looks > beforeKept }, "keepWatching keeps watchdog awake when slow sample is finishing (\(looks - beforeKept))")
+        keepWatching = false
+        observer.stop()
     }
 
     private static func expect(_ condition: @autoclosure () -> Bool, _ message: String) {

@@ -114,4 +114,51 @@ struct CommandBarGlassTests {
             #expect(glass.alpha < panel.alpha && glass.alpha >= 0.4)
         }
     }
+
+    /// macOS 26's glasses behind the bar's window, untinted, over a white, a mid-grey and a black page (measured 22 Dec
+    /// 2026, sRGB window captures).
+    static func glass(_ glass: CommandBarTones.Glass, dark: Bool) -> [Double] {
+        switch (glass, dark) {
+        case (.clear, true): [207, 116, 25]
+        case (.regular, true): [99, 66, 33]
+        case (.clear, false): [244, 158, 71]
+        case (.regular, false): [247, 210, 172]
+        }
+    }
+
+    /// On a white page the dark glass bar came to a mid grey: "Switch to Tab" was gone and the titles faint
+    /// (baptistechretien, #2433). Titles need WCAG's 4.5 over any page, the quieter words what Arc's own bar gives them
+    /// over a white page.
+    @Test(.bug("https://github.com/crabrowser/cra/issues/2433"), arguments: [true, false])
+    func theRowsReadOnTheGlassOverAnyPage(dark: Bool) {
+        let tint = CommandBarTones.glassPanel(dark: dark), second = CommandBarTones.secondaryText(dark: dark, glass: true)
+        let title = dark ? ArcThemeData.Color(RGB(0.84, 0.84, 0.84), 1) : ArcThemeData.Color(.black, 0.85)
+        func contrast(_ text: ArcThemeData.Color, on bar: RGB) -> Double { AskOnPageTone.contrast(rgb(bar.mixed(with: text.rgb, text.alpha)), rgb(bar)) }
+        func rgb(_ c: RGB) -> (Double, Double, Double) { (c.r, c.g, c.b) }
+        for page in Self.glass(CommandBarTones.glass, dark: dark) {
+            let bar = RGB(page / 255, page / 255, page / 255).mixed(with: tint.rgb, tint.alpha)
+            #expect(contrast(title, on: bar) >= 4.5, "title on \(bar.g * 255): \(contrast(title, on: bar))")
+            #expect(contrast(second, on: bar) >= 2.9, "second on \(bar.g * 255): \(contrast(second, on: bar))")
+        }
+    }
+
+    /// A black space's selected row was 48 on a 35 bar over a dark page, darker than the bar over a white one (78 on macOS
+    /// 27.3) and the same as the bar over a mid grey (c0nfsd's screenshots, 23 Dec 2026).
+    @Test(.bug("https://github.com/crabrowser/cra/issues/2433"), arguments: ["#000000", "#3A3A3A", "#808080", "#1B2A4A", "#7A1F1F", "#1F5A3A", "#F8D558"])
+    func theSelectedRowStandsOutOnDarkGlassOverAnyPage(hex: String) {
+        let tones = CommandBarTones(theme: SpaceTheme(colors: [hex], intensity: 0.5, noise: 0, appearance: "dark"), dark: true)
+        let row = tones.selection(dark: true, glass: true)
+        for bar in stride(from: 28.0, through: 82, by: 2) {
+            let shown = RGB(bar / 255, bar / 255, bar / 255).mixed(with: row.rgb, row.alpha)
+            #expect(max(shown.r, shown.g, shown.b) * 255 >= bar + 22, "\(hex): \(shown) on \(bar)")
+            #expect(AskOnPageTone.contrast((1, 1, 1), (shown.r, shown.g, shown.b)) >= 4.5, "\(hex): the white title on \(shown)")
+        }
+        #expect(tones.selection(dark: true, glass: false) == tones.selection, "without glass the row is Arc's")
+    }
+
+    @Test(.bug("https://github.com/crabrowser/cra/issues/2433"))
+    func withoutGlassTheQuieterWordsAreArcs() {
+        #expect(CommandBarTones.secondaryText(dark: true, glass: false) == ArcThemeData.Color(RGB(0.46, 0.46, 0.46), 1))
+        #expect(CommandBarTones.secondaryText(dark: false, glass: false) == ArcThemeData.Color(.black, 0.4))
+    }
 }
