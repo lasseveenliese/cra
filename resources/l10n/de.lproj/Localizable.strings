@@ -3407,8 +3407,8 @@
 "Unlock “%@”" = "„%@“ entsperren";  // Sources/Cra/UI/Sidebar/LockedSpaceView.swift:32
 "Unlock" = "Entsperren";  // Sources/Cra/UI/Sidebar/LockedSpaceView.swift:78
 "Shown in full colour when the space is open, in the theme's colour when it isn't." = "Im geöffneten Space erscheint das Symbol in den Originalfarben, sonst in der Designfarbe.";  // Sources/Cra/UI/Sidebar/SpaceIconPicker.swift:673
-"Today tab group" = "Tabgruppe „Heute“";  // Packages/CraCore/Sources/CraCore/Mobile/MobileSpaces.swift:125
-"Share sheet’s Apps list" = "App-Liste im Teilen-Menü";  // Packages/CraCore/Sources/CraCore/Mobile/MobileSyncIntro.swift:65
+"Today tab group" = "Heute";  // Packages/CraCore/Sources/CraCore/Mobile/MobileSpaces.swift:125
+"Share sheet’s Apps list" = "Apps";  // Packages/CraCore/Sources/CraCore/Mobile/MobileSyncIntro.swift:65
 "Can’t update “%@”" = "„%@“ kann nicht aktualisiert werden";  // Packages/CraCore/Sources/CraCore/LiveFolderPluginInstallPlan.swift:76
 "“%@” comes with Cra and can’t be replaced." = "„%@“ ist in Cra integriert und kann nicht ersetzt werden.";  // Packages/CraCore/Sources/CraCore/LiveFolderPluginInstallPlan.swift:81
 "Version %@ of “%@” is already installed." = "Version %@ von „%@“ ist bereits installiert.";  // Packages/CraCore/Sources/CraCore/LiveFolderPluginInstallPlan.swift:83
