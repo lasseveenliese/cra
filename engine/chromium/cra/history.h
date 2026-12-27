@@ -10,7 +10,8 @@ class Profile;
 namespace cra {
 
 // Every page of `profile`'s history whose title or address has a word starting with each word of `text`
-// (Chrome's History page search, every word a prefix), the most recently visited first, at most `max_count`.
+// (Chrome's History page search, every word a prefix), the most recently visited first, at most `max_count`, without
+// the addresses that only sent the page on (GitHub #2928).
 // Each row: url, title, visitCount, typedCount, lastVisit (seconds since 1970). On the main queue; empty when
 // the profile has no history service, or when a newer search started before this one reached the database.
 using HistorySearchDone = void (^)(NSArray<NSDictionary<NSString*, id>*>* rows);

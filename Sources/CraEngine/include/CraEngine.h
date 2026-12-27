@@ -175,6 +175,9 @@ CRA_EXPORT @interface CraSSLStatus : NSObject
 /// The page's context menu: "Translate to <language>" (GitHub #1201). The app translates the page as Arc's
 /// translate popover does (on the Mac from macOS 15); without it Chromium translates. Engine only.
 - (void)browserRequestsPageTranslation:(CraBrowser *)browser;
+/// The words for that row as the menu opens, nil for Chromium's own: "Use Original" on a translated page, where
+/// `browserRequestsPageTranslation:` then puts the page's own words back (GitHub #2895).
+- (nullable NSString *)browserPageTranslationMenuTitle:(CraBrowser *)browser;
 /// The page's context menu on selected text: "Translate “…”", shown on the Mac via Apple's on-device
 /// `TranslationSession` in Cra's own popover (macOS 15+, #2131). `rect` is the selection's bounds in
 /// page points from the top left (zero when unknown). Without it the menu has no such item.
@@ -249,6 +252,9 @@ CRA_EXPORT @interface CraSSLStatus : NSObject
 /// page changed its own entry's address (replaceState); otherwise it is a page of its own in the tab's history.
 /// Only the Chromium engine reports it.
 - (void)browser:(CraBrowser *)browser didNavigateWithinPageToURL:(NSString *)url replaced:(BOOL)replaced;
+/// The page at `url` sent the tab on to another, which took its place in the tab's history (location.replace, a refresh
+/// at once): it was no visit of its own (GitHub #2928). Sent as the page it went to commits.
+- (void)browser:(CraBrowser *)browser pageSentOnFromURL:(NSString *)url;
 /// The page's main-frame load failed with a net error (ERR_ABORTED, a navigation cut off,
 /// is left out): `url` is the address that failed.
 - (void)browser:(CraBrowser *)browser didFailLoadingURL:(NSString *)url errorCode:(NSInteger)errorCode;
@@ -749,6 +755,13 @@ CRA_EXPORT @interface CraEngineRuntime : NSObject
                                            color:(nullable NSNumber *)color
                                      addingPages:(NSArray<CraBrowser *> *)adding
                                    removingPages:(NSArray<CraBrowser *> *)removing;
+/// Puts the pages in this order in the tab strips of the hidden Browsers that hold them, so extensions see the tabs as
+/// the sidebar has them (chrome.tabs.query, tab.index; GitHub #2862). Only the pages out of place move, each heard by
+/// extensions as chrome.tabs.onMoved. A tab group an extension made and a split stay whole, at the place of their first
+/// page, and tabs an extension pinned stay first, as Chrome keeps them. Pages not in the list go last, in the order they
+/// have. Does nothing once quitting starts. On the main thread, in a task of its own, as editTabGroup. Not in an engine
+/// built before it: ask respondsToSelector: first.
++ (void)orderPages:(NSArray<CraBrowser *> *)pages;
 /// Where a new page's (or DevTools') Chromium window is first shown, in screen coordinates, given
 /// its size; an empty rect leaves it where Chromium made it, the top left corner of the primary
 /// display (GitHub #354). Asked on the main thread, before the window shows.
@@ -921,9 +934,9 @@ CRA_EXPORT @interface CraEngineRuntime : NSObject
               profilePath:(nullable NSString *)profilePath NS_SWIFT_NAME(removeLinkHandler(_:url:blocked:profilePath:));
 /// The profile's Chromium history (nil profilePath is Default) searched for `text`, as Arc's command bar asks
 /// the profile's HistoryService (GitHub #730): every page whose title or address has a word starting with each
-/// typed word, the most recently visited first, at most `maxCount`. Each row: url, title, visitCount, typedCount,
-/// lastVisit (seconds since 1970). On the main queue; empty when the profile hasn't loaded (this doesn't load it)
-/// or a newer search started before this one ran.
+/// typed word, the most recently visited first, at most `maxCount`, without the addresses that only sent the page on
+/// (GitHub #2928). Each row: url, title, visitCount, typedCount, lastVisit (seconds since 1970). On the main queue; empty
+/// when the profile hasn't loaded (this doesn't load it) or a newer search started before this one ran.
 + (void)searchHistory:(NSString *)text profilePath:(nullable NSString *)profilePath maxCount:(NSInteger)maxCount
            completion:(void (^)(NSArray<NSDictionary<NSString *, id> *> *rows))completion;
 /// Deletes the page at `url` from the profile's Chromium history (nil profilePath is Default), every visit, as

@@ -44,7 +44,7 @@ struct SystemAboutPage: View {
             SettingsFeatureCard {
                 // Arc's General ▸ "Automatically update my Arc".
                 SettingsToggleRow("Automatically update Cra",
-                                  detail: "Download updates in the background and install them on restart.",
+                                  detail: "Download updates in the background and restart Cra while you’re away.",
                                   isOn: $updater.automaticallyUpdates)
                     .disabled(!updater.isAvailable).opacity(updater.isAvailable ? 1 : 0.5)
                 SettingsCardDivider()

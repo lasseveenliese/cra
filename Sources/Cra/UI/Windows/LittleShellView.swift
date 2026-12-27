@@ -337,11 +337,24 @@ extension StackedWindow {
     static func onScreen() -> [StackedWindow] {
         stack(from: CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
     }
+
+    /// The size each of Cra's visible windows has to AppKit: the window server lists one in Stage Manager's strip smaller.
+    @MainActor
+    static func realSizes() -> [Int: CGSize] {
+        Dictionary(NSApp.windows.filter(\.isVisible).map { ($0.windowNumber, $0.frame.size) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Cra's windows in Stage Manager's strip (LittleWindowRaise.inStageManagersStrip).
+    @MainActor
+    static func inStageManagersStrip(_ stack: [StackedWindow]) -> [Int] {
+        LittleWindowRaise.inStageManagersStrip(stack, realSizes: realSizes(), pid: getpid(), stageManagerOn: StageManager.isOn)
+    }
 }
 
 /// Browser windows another app's window covered before a Little Window came up for a link from that app, each with the
 /// window just in front of it (#607): macOS raised the browser window over the app the link came from, on its own display.
 /// Arc's main window rises too; Cra's stays behind on purpose (docs/arc-parity.md).
+@MainActor
 struct BrowserWindowsBehind {
     static let none = BrowserWindowsBehind(pairs: [])
     private let pairs: [(window: NSWindow, anchor: Int)]
@@ -351,8 +364,10 @@ struct BrowserWindowsBehind {
     /// From the window order before Cra came forward.
     init(_ windows: [NSWindow], stack: [StackedWindow]) {
         let pid = getpid()
+        // In Stage Manager's strip only WindowManager's picture covers a window: nothing to put it back behind.
+        let inStrip = StackedWindow.inStageManagersStrip(stack)
         pairs = windows.compactMap { w in
-            guard w.isVisible, let anchor = LittleWindowRaise.anchor(for: w.windowNumber, in: stack, pid: pid) else { return nil }
+            guard w.isVisible, !inStrip.contains(w.windowNumber), let anchor = LittleWindowRaise.anchor(for: w.windowNumber, in: stack, pid: pid) else { return nil }
             return (w, anchor)
         }
     }
@@ -361,7 +376,8 @@ struct BrowserWindowsBehind {
     /// Settings and Little Windows too (#1411), in the order they go back (PictureInPictureFront.putBehind).
     /// `displays`: the active displays' bounds, so a window AeroSpace parked off them stays where it is.
     init(comingForward windows: [NSWindow], stack: [StackedWindow], displays: [CGRect]) {
-        let facts = windows.map {
+        let inStrip = StackedWindow.inStageManagersStrip(stack)
+        let facts = windows.filter { !inStrip.contains($0.windowNumber) }.map {
             PictureInPictureFront.OwnWindow(number: $0.windowNumber, shown: $0.isVisible && $0.alphaValue > 0,
                                             attached: $0.parent != nil || $0.sheetParent != nil,
                                             takesKeys: $0.canBecomeKey || $0.canBecomeMain)
@@ -532,6 +548,9 @@ final class LittleWindow: NSPanel {
            (windowController as? LittleWindowController)?.takeOverHandoff() == true { return }
         if styleMask.contains(.nonactivatingPanel) || styleMask.contains(.titled), !NSApp.isActive,
            [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
+            // With the keyboard first, it is the window macOS keeps on Stage Manager's stage; else it brings the browser
+            // window out of the strip.
+            if (windowController as? LittleWindowController)?.app.hasWindowInStageManagersStrip == true { makeKey() }
             NSApp.activate(ignoringOtherApps: true)
             // Cra comes forward on the click, but a non-activating panel isn't raised with it: the window
             // stayed behind the app it was clicked over (#641). It comes to the front of its level itself.

@@ -743,6 +743,20 @@ struct MobileTabsTests {
         #expect(document.selected == c.id, "with no opener the tab before it takes its place")
     }
 
+    @Test func evictionReportsOnlyTabsOutsideTheNewArchiveAndTheRow() {
+        let old = Self.tab("old", hoursAgo: 50), older = Self.tab("older", hoursAgo: 80)
+        let added = Self.tab("added", hoursAgo: 30), fresh = Self.tab("fresh", hoursAgo: 1)
+        let privateTab = Self.tab("secret", hoursAgo: 65, incognito: true)
+        var openCopy = fresh, keptCopy = added
+        openCopy.lastActive = old.lastActive
+        keptCopy.lastActive = older.lastActive
+        var document = MobileTabsDocument(tabs: [added, older, privateTab, fresh], selected: fresh.id, archived: [old, openCopy, keptCopy])
+        var evicted = Set<UUID>()
+        document.archiveStale(after: .after(.twentyFourHours), now: Self.start, archiveLimit: 1) { evicted = $0 }
+        #expect(evicted == [old.id, older.id])
+        #expect(document.archived == [added] && document.tabs == [fresh])
+    }
+
     @Test func staleTabsGoToTheArchiveNewestFirst() {
         var document = MobileTabsDocument()
         let old = Self.tab("old", hoursAgo: 50), older = Self.tab("older", hoursAgo: 80), fresh = Self.tab("fresh", hoursAgo: 2)
@@ -2046,6 +2060,24 @@ struct MobileBrowseForMeTests {
 }
 
 struct MobileSpacesTests {
+    @Test func unpinnedTabsHaveTheirOwnLabel() {
+        let document = Self.sidebar().0
+        let french = L10nCatalog(language: "fr", strings: [
+            "Today": "Aujourd’hui", "Today tab group": "Onglets non épinglés", "Today in %@": "Non épinglé dans %@"
+        ])
+        L10n.using(french) {
+            let header = MobileSpaces.spaces(in: document)[0].rows.first { $0.kind == .todayHeader }
+            #expect(header?.title == "Onglets non épinglés")
+            let site = MobileSuggestions.macSites(in: document).first { $0.url == "https://news.example/story" }
+            #expect(site?.place?.text == "Non épinglé dans Personal")
+
+            let tab = MobileArchiveTests.tab("News", hoursAgo: 1)
+            let archive = MobileArchive.sections([tab], matching: "", now: MobileArchiveTests.now,
+                                                 calendar: MobileArchiveTests.calendar, locale: Locale(identifier: "fr_FR"))
+            #expect(archive.first?.title == "AUJOURD’HUI")
+        }
+    }
+
     /// A Mac sidebar: one space with a pinned tab, a folder holding a tab, and a Today tab; and
     /// a second, empty space.
     static func sidebar() -> (SidebarDocument, folder: UUID) {
@@ -2069,6 +2101,19 @@ struct MobileSpacesTests {
                                      pinnedContainerID: containers[1].id, todayContainerID: containers[2].id, createdAt: Date()))
         document.spaceOrder.append(secondID)
         return (document, folder.id)
+    }
+
+    @Test func theShareSheetOffersTheSameSpacesInTheSameOrder() {
+        var (document, _) = Self.sidebar()
+        var blank = document.spaces[0]
+        blank.id = UUID()
+        blank.standaloneWindowID = UUID()
+        document.spaces.append(blank)
+        let first = document.spaces[0].id, second = document.spaces[1].id
+        document.spaceOrder = [blank.id, second, UUID()]
+        let spaces = MobileSpaces.orderedSpaces(in: document)
+        #expect(spaces.map(\.id) == [second, first])
+        #expect(spaces.map(\.id) == MobileSpaces.spaces(in: document).map(\.id))
     }
 
     /// Arc Search's Spaces sheet (Victor's screenshots, 13 Nov): the pinned tabs and folders,

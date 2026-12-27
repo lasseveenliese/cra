@@ -156,6 +156,11 @@
 "Rename Space" = "スペースの名称を変更";
 "Change Profile" = "プロファイルを変更";
 "Delete Space…" = "スペースを削除…";
+"Lock Space…" = "スペースをロック…";
+"Lock Space Now" = "今すぐスペースをロック";
+"Unlock Space…" = "スペースのロックを解除…";
+"Remove Space Lock" = "スペースのロックを削除";
+"Remove Space Lock…" = "スペースのロックを削除…";
 "Manage Spaces…" = "スペースを管理…";
 "Next Tab" = "次のタブ";
 "Previous Tab" = "前のタブ";
@@ -699,13 +704,14 @@
 "A closed folder keeps its loaded tabs in sight." = "フォルダーを閉じても、読み込み済みのタブは見えたままになります。";
 "More folder icons" = "フォルダーのアイコンの種類を増やす";
 "Change Icon… offers emoji and suggested symbols." = "“アイコンを変更…”で、絵文字やおすすめの記号も選べます。";
-"Player" = "プレーヤー";
 "Sidebar player" = "サイドバーのプレーヤー";
 "Shows what other tabs are playing at the bottom of the sidebar." = "ほかのタブで再生中の音楽や動画を、サイドバーの下部に表示します。";
 "Player in the space’s colour" = "プレーヤーをスペースの色にする";
 "The player takes your space’s colour." = "プレーヤーがスペースの色になります。";
 "Player with artwork" = "アートワーク付きのプレーヤー";
 "A slim player with artwork, progress and 15-second skips." = "アートワークと再生位置を表示し、15秒ずつスキップできる細いプレーヤーです。";
+"Artwork gradient" = "アートワークのグラデーション";
+"The expanded player takes its colours from the album artwork." = "展開したプレーヤーの色を、アルバムのアートワークに合わせます。";
 
 /* Settings ▸ Design ▸ Pages */
 "Page edges" = "ページの余白";
@@ -853,6 +859,9 @@
 "Pinned" = "固定";
 "Today" = "今日";
 "%@ and %@" = "%@と%@";
+"Favorites and Pinned" = "お気に入りと固定したタブ";
+"Pinned and Today" = "固定したタブと今日のタブ";
+"Favorites and Today" = "お気に入りと今日のタブ";
 "Favorites, Pinned and Today" = "お気に入り、固定、今日";
 "Reset pinned tabs when Cra opens" = "固定したタブを起動時にリセット";
 "Pinned tabs start on their pinned page when Cra opens." = "Craを開いたときに、固定したタブを、固定したときのページに戻します。";
@@ -974,6 +983,10 @@
 "Drag to change the order. The first route that matches is used." = "ドラッグして順番を変更できます。リンクは、条件に合う最初のルートで開きます。";
 "URL" = "URL";
 "Link URL" = "リンクのURL";
+"Link URL %@" = "リンクのURL %@";
+"Add Address" = "アドレスを追加";
+"Remove Address" = "アドレスを削除";
+"Remove Route" = "ルートを削除";
 "Match" = "条件";
 "Is equal to" = "次と一致";
 "Contains" = "次を含む";
@@ -1462,6 +1475,8 @@
 "Give the current space a new name." = "現在のスペースの名称を変更します。";
 "Pick the profile the space’s sign-ins, cookies and extensions come from." = "スペースのログイン情報、Cookie、拡張機能に使うプロファイルを選びます。";
 "Delete the current space." = "現在のスペースを削除します。";
+"Lock the current space behind Touch ID or your Mac’s password, or unlock it." = "現在のスペースをロックします。ロック中は、Touch IDまたはMacのパスワードで解除します。";
+"Take the lock off the current space." = "現在のスペースのロックを削除します。";
 "Open the Library’s Spaces page: every space side by side, to reorder or edit them." = "ライブラリの“スペース”ページを開きます。すべてのスペースが横に並び、並べ替えや編集ができます。";
 "Pin the tab or unpin it." = "タブを固定するか、固定を解除します。";
 "Switch to the next tab." = "次のタブに切り替えます。";
@@ -1533,7 +1548,7 @@
 "Copy the Cra version" = "Craのバージョンをコピー";
 "Updates" = "アップデート";
 "Automatically update Cra" = "Craを自動的にアップデート";
-"Download updates in the background and install them on restart." = "アップデートをバックグラウンドでダウンロードし、Craの再起動時にインストールします。";
+"Download updates in the background and restart Cra while you’re away." = "アップデートをバックグラウンドでダウンロードし、Macを使っていない間にCraを再起動します。";
 "Development builds don’t update." = "開発用ビルドはアップデートできません。";
 "Not checked yet." = "まだ確認していません。";
 "Last checked %@." = "%@に確認しました。";
@@ -2004,6 +2019,8 @@
 "It can:" = "この拡張機能ができること:";
 "Add Extension" = "拡張機能を追加";
 "Extension: %@" = "拡張機能: %@";
+"Add Cra in 1Password to connect its app" = "1PasswordアプリにCraを追加すると、拡張機能と連携できます";
+"Show How" = "手順を表示";
 
 /* Settings ▸ Extensions: live folder plugins */
 "Live folder plugins" = "ライブフォルダーのプラグイン";
@@ -2020,6 +2037,32 @@
 "This plugin can load pages from these sites signed in as you, with the profile of the Space its folder is in, and can send what it reads to any of them:\n\n%@\n\nOnly add plugins from people you trust." = "このプラグインは、フォルダーがあるスペースのプロファイルを使い、あなたがログインした状態で次のサイトのページを読み込めます。また、読み取った内容をこれらのサイトに送信できます。\n\n%@\n\n信頼できる人が作ったプラグインだけを追加してください。";
 "Add “%@”?" = "“%@”を追加しますか?";
 "Add Plugin" = "プラグインを追加";
+"Update “%@” to %@?" = "“%@”をバージョン%@にアップデートしますか?";
+"Its folders and settings stay." = "フォルダーと設定はそのまま残ります。";
+"This version can also load pages from these sites signed in as you, with the profile of the Space its folders are in, and can send what it reads to any of them:\n\n%@\n\nIts folders and settings stay. Only update plugins from people you trust." = "このバージョンは、フォルダーがあるスペースのプロファイルを使い、あなたがログインした状態で次のサイトのページも読み込めます。また、読み取った内容をこれらのサイトに送信できます。\n\n%@\n\nフォルダーと設定はそのまま残ります。信頼できる人が作ったプラグインだけをアップデートしてください。";
+"Update Plugin" = "プラグインをアップデート";
+"Can’t update “%@”" = "“%@”をアップデートできません";
+"“%@” comes with Cra and can’t be replaced." = "“%@”はCraに内蔵されているため、置き換えられません。";
+"Version %@ of “%@” is already installed." = "“%2$@”のバージョン%1$@は、すでにインストールされています。";
+"Version %@ of “%@” is already installed, which is newer. To use version %@ instead, remove the plugin, then add this version." = "“%2$@”の新しいバージョン%1$@が、すでにインストールされています。代わりにバージョン%3$@を使うには、プラグインを削除してから、このバージョンを追加してください。";
+"Cra can’t tell whether version %@ of “%@” is newer than the installed %@. To use it anyway, remove the plugin, then add this version." = "“%2$@”のバージョン%1$@が、インストール済みのバージョン%3$@より新しいかどうかを判断できません。それでも使うには、プラグインを削除してから、このバージョンを追加してください。";
+"Version %@ sets up its folders differently, so your current “%@” folders wouldn’t work with it. To use it, delete those folders, remove the plugin, add version %@, and create the folders again." = "バージョン%1$@はフォルダーの設定方法が異なるため、“%2$@”の既存のフォルダーをそのまま使うことはできません。このバージョンを使うには、既存のフォルダーとプラグインを削除し、バージョン%3$@を追加してから、フォルダーを作成し直してください。";
+"Version %@ can’t use one or more current “%@” folders because their setup address is missing or invalid. Fix or delete those folders, then add the plugin again." = "“%2$@”の既存のフォルダーの中に、アドレスが設定されていないか正しくないため、バージョン%1$@では使えないものがあります。そのフォルダーを修正または削除してから、もう一度プラグインを追加してください。";
+"One or more current plugin folders have a missing or invalid setup address. Fix or delete those folders, then add the plugin again." = "プラグインの既存のフォルダーの中に、アドレスが設定されていないか、正しくないものがあります。そのフォルダーを修正または削除してから、もう一度プラグインを追加してください。";
+"A plugin update is already in progress. Wait for it to finish, then try again." = "プラグインのアップデートがすでに進行中です。完了してから、もう一度試してください。";
+"This plugin can no longer be updated. Add the plugin again." = "このプラグインをアップデートできなくなりました。もう一度プラグインを追加してください。";
+"Only installed user plugins can be updated." = "アップデートできるのは、インストールしたプラグインだけです。";
+"The plugin or one of its folders changed after confirmation. Add the plugin again." = "確認した後に、プラグインまたはそのフォルダーが変更されました。もう一度プラグインを追加してください。";
+"The updated plugin couldn’t be loaded." = "アップデートしたプラグインを読み込めませんでした。";
+"The plugin update can’t access the current folders." = "プラグインのアップデート中に、既存のフォルダーにアクセスできませんでした。";
+"The plugin update couldn’t save its folders." = "プラグインのアップデート中に、フォルダーの情報を保存できませんでした。";
+"The plugin update couldn’t restore its folders." = "フォルダーの情報を、プラグインのアップデート前の状態に復元できませんでした。";
+"The old plugin couldn’t be loaded during recovery." = "復元中に、以前のバージョンのプラグインを読み込めませんでした。";
+"The pending plugin update has invalid recovery information." = "完了していないプラグインのアップデートがありますが、復元用の情報が正しくありません。";
+"The update failed (%@), and its recovery information could not be removed (%@). Recovery information remains at %@." = "アップデートできませんでした: %@\n復元用の情報も削除できませんでした: %@\n復元用の情報は“%@”に残っています。";
+"The update failed (%@), and the old plugin could not be restored (%@). Recovery information remains at %@." = "アップデートできませんでした: %@\n以前のバージョンのプラグインも復元できませんでした: %@\n復元用の情報は“%@”に残っています。";
+"The update failed (%@), and the old plugin could not be restored (%@). The backup remains at %@." = "アップデートできませんでした: %@\n以前のバージョンのプラグインも復元できませんでした: %@\nバックアップは“%@”に残っています。";
+"The old plugin could not be restored (%@). The backup remains at %@." = "以前のバージョンのプラグインを復元できませんでした: %@\nバックアップは“%@”に残っています。";
 "The plugin will move to the Trash. Its existing folders and tabs will stay in the sidebar." = "プラグインをゴミ箱に移動します。既存のフォルダーとタブはサイドバーに残ります。";
 "Remove Plugin" = "プラグインを削除";
 "Create folders from the sidebar’s Live Folders menu. Disabling or removing a plugin keeps its existing folders and tabs." = "フォルダーはサイドバーの“ライブフォルダー”メニューから作成します。プラグインをオフにしても削除しても、既存のフォルダーとタブは残ります。";
@@ -2381,6 +2424,25 @@
 "Searches from the command bar in this space go here. Default follows Settings." = "このスペースのコマンドバーで検索するときに使います。“デフォルト”を選ぶと、設定の検索エンジンを使います。";
 "This Space will start fresh in your brand new Profile, signed out of every website." = "このスペースは新しいプロファイルで始まり、すべてのウェブサイトでログアウトした状態になります。";
 
+/* Locking a space. macOS shows “show the tabs…” and “remove the lock…” after “…で次の操作を実行しようとしています:”. */
+"Lock “%@”?" = "“%@”をロックしますか?";
+"Its tabs stay hidden until you use Touch ID or your Mac’s password. This hides them, it doesn’t encrypt them. Pages you visit here still show in History and in suggestions." = "Touch IDまたはMacのパスワードでロックを解除するまで、タブは表示されません。タブを隠すだけで、暗号化はしません。このスペースで開いたページは、履歴や候補には表示されます。";
+"Lock Space" = "スペースをロック";
+"Your Mac has no password." = "このMacにはパスワードが設定されていません。";
+"A locked space opens with Touch ID or your Mac’s password. Set a password in System Settings first." = "ロックしたスペースは、Touch IDまたはMacのパスワードで開きます。先にシステム設定でパスワードを設定してください。";
+"Your Mac can’t ask for your password right now." = "現在、Macのパスワードを確認できません。";
+"A locked space opens with Touch ID or your Mac’s password. Try again later." = "ロックしたスペースは、Touch IDまたはMacのパスワードで開きます。後でもう一度試してください。";
+"show the tabs in “%@”" = "“%@”のタブの表示";
+"remove the lock from “%@”" = "“%@”のロックの削除";
+"“%@” is locked" = "“%@”はロックされています";
+"Unlock “%@”" = "“%@”のロックを解除";
+"Unlock" = "ロックを解除";
+
+/* Restoring the sidebar at launch */
+"Restore your sidebar?" = "サイドバーを復元しますか?";
+"Cra couldn’t read your spaces and tabs. You can restore the previous backup or start fresh. The backup will be kept either way." = "スペースとタブを読み込めませんでした。前回のバックアップから復元するか、新しく始めることができます。どちらを選んでも、バックアップは残ります。";
+"Start Fresh" = "新しく始める";
+
 /* Spaces: moving and editing them */
 "Drag to Reorder Space" = "ドラッグしてスペースを並べ替え";
 "Move Space" = "スペースを移動";
@@ -2401,10 +2463,9 @@
 "Apple Intelligence, loading" = "Apple Intelligence、読み込み中";
 "Drop a PNG or SVG here" = "PNGまたはSVGをここにドロップ";
 "Choose Another…" = "ほかの画像を選択…";
-"Tint with theme" = "テーマの色を付ける";
 "That file isn't a picture Cra can read." = "このファイルは、Craで読み込める画像ではありません。";
 "Drawn in the theme's colour, as the symbols are." = "記号と同じように、テーマの色で表示します。";
-"Shown in full colour when the space is open, faded when it isn't." = "スペースを開いているときは元の色で、開いていないときは薄く表示します。";
+"Shown in full colour when the space is open, in the theme's colour when it isn't." = "スペースを開いているときは元の色で、開いていないときはテーマの色で表示します。";
 "Choose a PNG or SVG for this space's icon" = "このスペースのアイコンに使うPNGまたはSVGを選択してください";
 "Choose" = "選択";
 
@@ -3454,6 +3515,7 @@
 "Open Link" = "リンクを開く";
 "Open in Background Tab" = "バックグラウンドで開く";
 "Open in Incognito" = "シークレットで開く";
+"Download Linked File" = "リンク先のファイルをダウンロード";
 "Share Link" = "リンクを共有";
 "Favorite in App" = "アプリのお気に入り";
 "Pin to Space:" = "スペースに固定:";
@@ -3465,7 +3527,11 @@
 "Incognito" = "シークレット";
 "Pinned in %@" = "%@に固定済み";
 "Today in %@" = "%@の“今日”";
+"Today tab group" = "今日のタブ";
 "Incognito tab" = "シークレットタブ";
+"Locked tab" = "ロックされたタブ";
+"Locked" = "ロック中";
+"This space is locked" = "このスペースはロックされています";
 "New tab" = "新規タブ";
 "Show Bottom Bar" = "下部のバーを表示";
 "Downloaded %@" = "“%@”をダウンロードしました";
@@ -3581,6 +3647,7 @@
 "Step 2:" = "手順2:";
 "Step 3:" = "手順3:";
 "Tap Edit, find “Cra”, tap {icon}" = "“編集” ▸ “Cra”の{icon}をタップ";
+"Share sheet’s Apps list" = "アプリ";
 "Show share menu" = "共有メニューを表示";
 "Saved" = "保存しました";
 
@@ -3652,6 +3719,7 @@
 /* iPhone: what iOS shows when Cra asks for access */
 "Cra opens the camera when a page asks you to take a photo or video, such as for an upload." = "アップロードなどのために、ページから写真やビデオの撮影を求められたときに、カメラを使用します。";
 "Cra listens when you search by voice." = "声で検索するときに、音声を聞き取ります。";
+"Cra opens the spaces you locked on your Mac with Face ID." = "Macでロックしたスペースを開くときに、Face IDを使用します。";
 "Cra saves the pictures you choose to save from a page to your photos." = "ページで保存を選んだ画像を、写真ライブラリに保存します。";
 "Cra turns what you say into a search, on this device." = "話した内容を、このデバイス上で検索語に変換します。";
 

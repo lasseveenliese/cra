@@ -404,7 +404,10 @@ struct SiteControlCenterColors {
     var tileHover: NSColor { dark ? .white.withAlphaComponent(0.09) : .black.withAlphaComponent(0.08) }
     var text: NSColor { dark ? NSColor(hex: "#DCDCDC") : NSColor(hex: "#232325") }
     var header: NSColor { dark ? NSColor(hex: "#D4D4D5") : NSColor(hex: "#2A2A2C") }
+    /// The grey of glyphs and icons: solid, since an extension's icon is tinted with it over its own black.
     var secondary: NSColor { dark ? NSColor(hex: "#979798") : NSColor(hex: "#6E6E73") }
+    /// A setting's second line, which on a dark popover lets it through, as Arc's does (#2918).
+    var subtitle: NSColor { dark ? .white.withAlphaComponent(SiteControlCenterTones.darkSubtitleWhite) : secondary }
     var footerDivider: NSColor { dark ? .white.withAlphaComponent(0.18) : divider }
     var divider: NSColor { dark ? .white.withAlphaComponent(0.1) : .black.withAlphaComponent(0.1) }
     /// The Secure pill and the "…" under the settings. On a dark popover Arc lays 4 % white over its translucent
@@ -425,7 +428,7 @@ struct SiteControlCenterColors {
     /// Light themes invert Arc's dark-theme pair: a near-white badge vanishes on light tiles.
     var accent: NSColor { dark ? NSColor(hex: "#F0F1FE") : lightAccent ?? NSColor(hex: "#232325") }
     var inactive: NSColor {
-        dark ? NSColor(hex: "#6A6A6F") : lightAccent?.withAlphaComponent(SiteControlCenterTones.lightOffOpacity) ?? NSColor(hex: "#C7C7CC")
+        dark ? .white.withAlphaComponent(SiteControlCenterTones.darkOffWhite) : lightAccent?.withAlphaComponent(SiteControlCenterTones.lightOffOpacity) ?? NSColor(hex: "#C7C7CC")
     }
     /// An unpinned extension's badge under the pointer, which lets through what is behind it (#1815).
     var pinHover: NSColor { (dark ? NSColor.white : .black).withAlphaComponent(SiteControlCenterMotion.badgeOpacity) }
@@ -434,7 +437,7 @@ struct SiteControlCenterColors {
              : [NSColor(hex: hovered ? "#FFFFFF" : "#FDFDFD"), NSColor(hex: hovered ? "#F2F2F2" : "#EDEDED")]
     }
     var actionHighlight: NSColor { dark ? NSColor(hex: "#69696A") : .white }
-    /// "theme=#RRGGBB follows=yes on=#RRGGBB off=#RRGGBB@0.30 outline=0.31", for a scenario (#1215).
+    /// "theme=#RRGGBB follows=yes on=#RRGGBB off=#RRGGBB@0.30 outline=0.31 subtitle=#RRGGBB@1.00", for a scenario (#1215).
     var debugDescription: String {
         func hex(_ c: NSColor) -> String {
             let s = c.usingColorSpace(.sRGB) ?? c
@@ -442,7 +445,8 @@ struct SiteControlCenterColors {
             return String(format: "#%02X%02X%02X", ch(s.redComponent), ch(s.greenComponent), ch(s.blueComponent))
         }
         return "theme=\(themeColor ?? "none") follows=\(lightAccent != nil ? "yes" : "no") on=\(hex(accent)) "
-            + String(format: "off=%@@%.2f outline=%.2f", hex(inactive), inactive.alphaComponent, actionOutline.alphaComponent)
+            + String(format: "off=%@@%.2f outline=%.2f subtitle=%@@%.2f", hex(inactive), inactive.alphaComponent,
+                     actionOutline.alphaComponent, hex(subtitle), subtitle.alphaComponent)
     }
     /// Arc's light hairline (#1215): #ADB0B8 round a #FBFBFB button.
     var actionOutline: NSColor { dark ? NSColor(hex: "#141115") : .black.withAlphaComponent(SiteControlCenterTones.lightOutlineOpacity) }
@@ -793,25 +797,28 @@ private final class SiteExtensionTile: SiteTile {
     var ringed = false {
         didSet {
             guard ringed != oldValue else { return }
-            ring.isHidden = !ringed
+            if ringed {
+                let r = CALayer()
+                r.borderWidth = 2
+                r.borderColor = colors.accent.cgColor
+                r.cornerRadius = 8
+                r.cornerCurve = .continuous
+                r.frame = bounds.insetBy(dx: -1, dy: -1)
+                layer?.addSublayer(r)
+                ring = r
+            } else {
+                ring?.removeFromSuperlayer()
+                ring = nil
+            }
             setAccessibilityValue(ringed ? L10n.tr("Selected") : nil)
         }
     }
 
-    private lazy var ring: CALayer = {
-        let r = CALayer()
-        r.borderWidth = 2
-        r.borderColor = colors.accent.cgColor
-        r.cornerRadius = 8
-        r.cornerCurve = .continuous
-        r.isHidden = true
-        layer?.addSublayer(r)
-        return r
-    }()
+    private var ring: CALayer?
 
     override func layout() {
         super.layout()
-        ring.frame = bounds.insetBy(dx: -1, dy: -1)
+        ring?.frame = bounds.insetBy(dx: -1, dy: -1)
     }
 
     private var badgeShown: Bool?
@@ -1136,7 +1143,7 @@ private final class SiteSettingRow: SiteHoverView {
         }
         let s = NSTextField.sidebarLabel(size: 13)
         s.stringValue = subtitle
-        s.textColor = colors.secondary
+        s.textColor = colors.subtitle
         s.frame = NSRect(x: 40 - SidebarText.inset, y: 17, width: textWidth + 2 * SidebarText.inset, height: 16)
         addSubview(s)
         // One button for VoiceOver, which an NSView isn't unless it says so.
@@ -1268,7 +1275,7 @@ private final class SiteLinkLabel: SiteHoverView {
         super.init(frame: .zero)
         onClick = action
         label.stringValue = text
-        label.textColor = colors.secondary
+        label.textColor = colors.subtitle
         addSubview(label)
         setAccessibilityLabel(text)
         setAccessibilityRole(.link)
@@ -1282,7 +1289,7 @@ private final class SiteLinkLabel: SiteHoverView {
     }
 
     override func refresh() {
-        label.textColor = hovered ? colors.text : colors.secondary
+        label.textColor = hovered ? colors.text : colors.subtitle
         guard window != nil, !Self.atOnce else { return }
         let fade = CATransition()
         fade.duration = SiteControlCenterMotion.duration

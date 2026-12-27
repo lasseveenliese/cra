@@ -95,7 +95,8 @@ final class PictureInPictureChrome {
     /// Another Space has come on screen, with a video out: the browser windows look whether they are back (#2394).
     var spaceChanged: (() -> Void)?
 
-    /// Whether activating for this click risks taking the user off the current desktop (#1275).
+    /// Whether activating for this click risks taking the user off the current desktop (#1275), or the app in use off Stage
+    /// Manager's stage.
     var desktopActivationBlocked: ((_ leftButton: Bool) -> Bool)?
 
     /// Cra came forward another way than a press on the window (⌘⇥, the Dock), with a video out and a browser window on
@@ -114,7 +115,7 @@ final class PictureInPictureChrome {
             overlay.takePlaybackFocus()
             return
         case .stayBehind:
-            CraLog.note("pip: a press on the window leaves Cra behind: a browser window is on another Space (#1275)")
+            CraLog.note("pip: a press on the window leaves Cra behind: a browser window is on another Space (#1275) or in Stage Manager's strip")
             // Give the non-activating panel a gesture responder after an explicit click.
             // Unlike bringing Cra forward, this does not ask macOS to bring the browser
             // window from its other desktop. Nothing happens on hover or on a right-click.
@@ -248,7 +249,7 @@ final class PictureInPictureChrome {
                     if view?.undoChromiumCap() == true { return }
                     PictureInPictureChrome.keepFromKey(window)
                     if let view, view.tuck != nil { return view.sizeChanged() }
-                    if view?.hasPinchMotion != true { PictureInPictureChrome.shared.remember(window.frame) }
+                    if view?.hasPinchMotion != true, view?.isResizing != true { PictureInPictureChrome.shared.remember(window.frame) }
                 }
             },
             center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak window] _ in
@@ -439,6 +440,11 @@ final class PictureInPictureChrome {
         overlays[ObjectIdentifier(window)] != nil || window is PictureInPictureOverlay
     }
 
+    /// Whether a window manager's size or place for `window` is refused (`PictureInPictureTuck.keepsItsFrame`).
+    func keepsItsFrame(_ window: NSWindow) -> Bool {
+        (overlays[ObjectIdentifier(window)]?.contentView as? PictureInPictureOverlayView)?.keepsItsFrame == true
+    }
+
     /// Whether a press gave the video's window the keyboard, and it still has it (#2394).
     var hasKeys: Bool { overlays.values.contains(where: \.isKeyWindow) }
 
@@ -467,13 +473,16 @@ final class PictureInPictureChrome {
         return window.contentView.map { count($0, depth: 0) } ?? 0
     }
 
-    /// `cra://debug?pipPoke=key|focus`: Chromium's window handed what makes Chrome show its own
+    /// `cra://debug?pipPoke=key|focus|fade`: Chromium's window handed what makes Chrome show its own
     /// controls (VideoOverlayWindowViews: a key, or the window becoming key), the way a stray event
-    /// would reach it (#460).
+    /// would reach it (#460). `fade`: a step of Chromium's fade-in, and "pip fade: opacity 1.00" (#2889).
     func debugPoke(_ what: String) {
         for o in overlays.values {
             guard let w = o.parent else { continue }
-            if what == "focus" {
+            if what == "fade" {
+                w.alphaValue = 0.3
+                CraLog.note(String(format: "pip fade: opacity %.2f", w.alphaValue))
+            } else if what == "focus" {
                 w.setValue(false, forKey: "preventKeyWindow")
                 w.makeKey()
             } else if let e = NSEvent.keyEvent(with: .keyDown, location: NSPoint(x: w.frame.width / 2, y: w.frame.height / 2), modifierFlags: [],
@@ -522,6 +531,18 @@ final class PictureInPictureChrome {
             guard let w = o.parent, let view = o.contentView as? PictureInPictureOverlayView else { continue }
             let visible = (w.screen ?? NSScreen.main)?.visibleFrame ?? w.frame
             view.resized(toWidth: (visible.width * share).rounded())
+        }
+    }
+
+    /// `cra://debug?pipSnap=<width>x<height>`: the size a window manager gives the window once a drag of it ends at the
+    /// screen's edge (Rectangle's snap areas), set through accessibility as it does.
+    func debugSnap(_ size: String) {
+        let sides = size.split(separator: "x").compactMap { Double($0) }
+        guard sides.count == 2 else { return }
+        for o in overlays.values {
+            guard let w = o.parent else { continue }
+            w.accessibilitySetValue(NSValue(size: NSSize(width: sides[0], height: sides[1])), forAttribute: .size)
+            CraLog.note("pip: a window manager asked for \(size), it is \(Int(w.frame.width))x\(Int(w.frame.height))")
         }
     }
 
@@ -704,6 +725,8 @@ final class PictureInPictureChrome {
         window.setFrame(initialFrame(aspect: aspect, screen: window.screen ?? NSScreen.main), display: true)
         Self.cropVideoSurface(in: window)
         window.invalidateShadow()
+        // In its place and shape: seen from here on, without the rest of Chromium's fade (#2889, the seal keeps it so).
+        window.alphaValue = 1
         // Chrome's own title strip (favicon, host, top scrim) stays hidden because CraEngine starts
         // Chromium with every video PiP trusted (VideoPipForceTrustedForMediaPlaybackForTesting,
         // #246); without that it stayed until a click reached this window, which never happens.
@@ -892,6 +915,11 @@ final class PictureInPictureOverlayView: NSView {
     /// The window is tucked away past the screen's edge, or on its way there (#2680).
     private(set) var tuck: PictureInPictureTuck? {
         didSet { if tuck != oldValue { (window as? PictureInPictureOverlay)?.showStrip(tuck?.side) } }
+    }
+    /// A window manager's snap leaves the window alone now (#2680, #332).
+    var keepsItsFrame: Bool {
+        PictureInPictureTuck.keepsItsFrame(tuckedAway: tuck != nil, moving: gesture.map { $0.isDragging && $0.edge == .none } ?? false,
+                                           landing: flight != nil)
     }
     /// Flying back from there: a double click on the strip isn't one on the video, which would send it to its tab.
     private var comingBack = false
@@ -1132,9 +1160,15 @@ final class PictureInPictureOverlayView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let target, var g = gesture else { return }
+        guard gesture != nil else { return }
         // The button was let go without a mouse-up reaching this window.
         if NSEvent.pressedMouseButtons & 1 == 0 { finish(event); return }
+        dragged(to: Self.screenLocation(of: event))
+    }
+
+    /// The pressed pointer is at `point` on the screen.
+    func dragged(to point: NSPoint) {
+        guard let target, var g = gesture else { return }
         // The limits (#246): 224 × 126 for a 16:9 video at least, as in Arc, and the display's
         // visible frame at most. Chromium's own maximum (80 % of the work area, `contentMaxSize`)
         // only binds its native resize, which this window never gets.
@@ -1143,7 +1177,7 @@ final class PictureInPictureOverlayView: NSView {
         let room = g.room(in: limits.visible)
         let maxSize = NSSize(width: min(limits.max.width, room.width), height: min(limits.max.height, room.height))
         let wasDragging = g.isDragging
-        let frame = g.frame(mouse: Self.screenLocation(of: event), minSize: limits.min, maxSize: maxSize)
+        let frame = g.frame(mouse: point, minSize: limits.min, maxSize: maxSize)
         gesture = g
         guard let frame else { return }
         if !wasDragging { CraLog.note(g.edge == .none ? "pip: move" : "pip: resize \(g.edge) from \(Self.size(g.startFrame))") }
@@ -1154,7 +1188,7 @@ final class PictureInPictureOverlayView: NSView {
             // for the whole drag, also when the pointer runs ahead of the edge.
             Self.cursor(g.edge).set()
             requested = frame
-            give(frame, to: target)
+            if frame != target.frame { giveTogether(frame, to: target, elastic: false) }
         }
     }
 
@@ -1362,6 +1396,8 @@ final class PictureInPictureOverlayView: NSView {
 
     private var pinch: PictureInPicturePinch?
     var hasPinchMotion: Bool { pinch != nil || pinchMotion != nil }
+    /// An edge or corner is being dragged: the size is remembered once it is let go (`finish`).
+    var isResizing: Bool { gesture.map { $0.edge != .none } ?? false }
 
     /// The fingers set an aim; one continuous spring follows it through lift and reversals.
     /// Size and the return to a corner are separate so the window can still move
@@ -1541,7 +1577,7 @@ final class PictureInPictureOverlayView: NSView {
         if p.scale != 1, pinch?.scale == 1 { CraLog.note("pip: pinch from \(Self.size(p.startFrame))") }
         pinch = p
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            if target.frame != rest { givePinchFrame(rest, to: target) }
+            if target.frame != rest { giveTogether(rest, to: target) }
         } else if var motion = pinchMotion {
             guard motion.rest != rest else { return }
             motion.guide = p
@@ -1604,16 +1640,17 @@ final class PictureInPictureOverlayView: NSView {
         let frame = p.frame(atWidth: shownWidth, minSize: limits.min, maxSize: limits.max,
                             visible: limits.visible, cornerPull: motion.cornerPull)
         if motion.widthSettled && motion.returning && (motion.edgesSettled || (!motion.cornerDocked && frame == motion.rest)) {
-            if target.frame != motion.rest { givePinchFrame(motion.rest, to: target) }
+            if target.frame != motion.rest { giveTogether(motion.rest, to: target) }
             finishPinchMotion()
             return
         }
         pinchMotion = motion
-        if frame != target.frame { givePinchFrame(frame, to: target) }
+        if frame != target.frame { giveTogether(frame, to: target) }
         if motion.widthSettled && !motion.returning { stopLink() }
     }
 
-    /// Put the video, overlay mask and controls into the same frame before either redraws.
+    /// Put the video, overlay mask and controls into the same frame before either redraws, for a pinch and an edge's or a
+    /// corner's drag (#2894: that one's overlay came a turn later).
     /// The resize notification normally updates the overlay on a later main-actor turn; that
     /// leaves an uncovered bright band in the video during fast changes.
     private static let traceElasticEdges = ProcessInfo.processInfo.environment["CRA_PIP_TRACE_EDGE"] == "1"
@@ -1626,7 +1663,7 @@ final class PictureInPictureOverlayView: NSView {
         (overlay ?? window)?.level = levels.overlay
     }
 
-    private func givePinchFrame(_ frame: NSRect, to target: NSWindow) {
+    private func giveTogether(_ frame: NSRect, to target: NSWindow, elastic: Bool = true) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -1634,10 +1671,11 @@ final class PictureInPictureOverlayView: NSView {
         cap = target.contentMaxSize
         let screen = target.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? target.frame
-        let outside = !visible.contains(frame)
+        // Only a pinch stretches past the display's edges; a drag ends at them, and leaves the window's level alone.
+        let outside = elastic && !visible.contains(frame)
         // The menu bar composites above floating windows. Only the small stretch
         // into its band needs a higher level; normal PiP and other screens don't.
-        let inMenuBand = frame.maxY > visible.maxY && (screen?.frame.maxY ?? visible.maxY) > visible.maxY
+        let inMenuBand = outside && frame.maxY > visible.maxY && (screen?.frame.maxY ?? visible.maxY) > visible.maxY
         if let overlay = window, inMenuBand {
             if ordinaryPinchLevels == nil { ordinaryPinchLevels = (target.level, overlay.level) }
             let level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 1)
@@ -1687,7 +1725,8 @@ final class PictureInPictureOverlayView: NSView {
     var flightTarget: CGPoint? { flight?.target }
     /// Two fingers on the trackpad (or a Magic Mouse) move the window with them. Let go with the
     /// fingers still, it stays where they left it; flicked, it flies on into the corner of the
-    /// screen it was heading for, as Arc's does (#886). A wheel without phases (a plain mouse)
+    /// screen it was heading for, as Arc's does (#886). With the setting on, let go well past the left or right edge it
+    /// tucks away there, as from the mouse (#2680). A wheel without phases (a plain mouse)
     /// moves nothing. The recent finger speed decides where to land at lift; native
     /// momentum is useful only as a fallback signal if the lift itself was lost.
     override func scrollWheel(with event: NSEvent) {
@@ -1745,7 +1784,11 @@ final class PictureInPictureOverlayView: NSView {
         fingers.reset()
         releasePointer()
         guard s.hasMoved else { pressedOn = nil; return stopLink() }
-        if allowThrow, let speed = s.releaseVelocity(at: time) {
+        let speed = allowThrow ? s.releaseVelocity(at: time) : nil
+        if allowThrow, !interrupted, PictureInPictureChrome.shared.tucksAway(),
+           let t = PictureInPictureTuck(lifting: s, velocity: speed, from: pressedOn, displays: NSScreen.screens.map(PictureInPictureChrome.display)) {
+            tuckAway(t)
+        } else if let speed {
             throwWindow(target, aim: s.frame, velocity: speed)
         } else {
             // When the lift went missing, stop at the current visible frame instead of

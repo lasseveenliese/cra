@@ -1054,7 +1054,8 @@ enum ExtensionPopupWindowTests {
         Thread.sleep(forTimeInterval: 0.06)
         try sample(cold, coldBrowser, height: 258, signature: "stable", startup: "full")
         let resizeDeadline = Date(timeIntervalSinceNow: 1)
-        while cold.frame.height != contentSize && Date() < resizeDeadline {
+        // The window has its full height some ms before the animation ends, and the popup asks for no layout until then.
+        while (cold.frame.height != contentSize || !coldBrowser.hasPending(method)) && Date() < resizeDeadline {
             RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
         }
         expect(cold.frame.height == contentSize, "the late controls reach their full size")

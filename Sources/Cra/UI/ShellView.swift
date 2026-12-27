@@ -14,6 +14,8 @@ final class ShellView: NSView {
     /// backdrop pass-through, so Arc's measured intercept and slope were unreachable with
     /// them (docs, 25 Oct 2026). Falls back to `vibrancy` when the layer class is missing.
     let backdropHost = NSView()
+    /// A 1 pt capture that never leaves the window (BehindWindowCapture.makeKeeper), under everything Cra draws.
+    private let captureKeeper = NSView(frame: NSRect(origin: .zero, size: BehindWindowCapture.keeperSize))
     private var backdropLayer: CALayer?
     /// In fullscreen there is nothing behind the window to capture (the backdrop read black),
     /// so NSVisualEffectView, and with it Arc's sidebar, swaps its capture for the desktop
@@ -622,6 +624,12 @@ final class ShellView: NSView {
             cornerProbe = probe
         }
         addSubview(activeAppearance)
+        if FeatureFlags.current.backdrop == .layer, let keeper = BehindWindowCapture.makeKeeper() {
+            captureKeeper.wantsLayer = true
+            captureKeeper.layer?.addSublayer(keeper)
+            captureKeeper.setAccessibilityElement(false)
+            addSubview(captureKeeper, positioned: .below, relativeTo: nil)
+        }
         backdropHost.wantsLayer = true
         // A CABackdropLayer only blurs what is behind the window through Core
         // Animation's own filters (private CAFilter "gaussianBlur"); a CIFilter in
@@ -707,6 +715,16 @@ final class ShellView: NSView {
     }
 
     override var isFlipped: Bool { false }
+
+    /// Leave the title row to Cra when a drag has to attach or switch shadows. WindowServer
+    /// can otherwise move the window before Cra gets the press, even after leaving Fill.
+    @objc(_opaqueRectForWindowMoveWhenInTitlebar)
+    func titlebarDragExclusion() -> NSRect {
+        guard let window = window as? CraWindow,
+              window.isFilledForDrag || (window.windowController as? MainWindowController)?.drawnShadow?.look != nil else { return .zero }
+        let height = CraMetrics.titleAreaHeight
+        return NSRect(x: bounds.minX, y: bounds.maxY - height, width: bounds.width, height: height)
+    }
 
     // MARK: Panes
 
@@ -1821,6 +1839,7 @@ final class ShellView: NSView {
         let live = captures.filter { !$0.isHidden }
         return "mode=\(cutoutMode.rawValue) window=\(r(backdropHost.bounds)) holes=\(backdropHoles.count)[\(backdropHoles.map(r).joined(separator: ";"))]"
             + " captures=\(live.count)[\(live.map { r($0.frame) }.joined(separator: ";"))] masked=\(backdropLayer?.mask != nil ? 1 : 0)"
+            + " keeper=\(captureKeeper.superview === self && !captureKeeper.isHidden && captureKeeper.layer?.sublayers?.isEmpty == false ? 1 : 0)"
     }
 
     func apply(_ f: Frames) {

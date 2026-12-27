@@ -256,7 +256,9 @@ extension LittleWindowController {
         guard let window, !isPeek, window.isVisible, window.styleMask.contains(.nonactivatingPanel),
               !window.styleMask.contains(.fullScreen) else { return }
         let space = WindowSpaces.space(of: window)
-        guard !LittleWindowActivation.staysNonActivating(on: space) else { return }
+        let inStrip = app.hasWindowInStageManagersStrip
+        guard !LittleWindowActivation.staysNonActivating(on: space, browserWindowInStrip: inStrip,
+                                                         missionControl: inStrip && MainWindowController.missionControlShowing()) else { return }
         (window as? LittleWindow)?.becomeActivating()
         CraLog.note("little window: an ordinary panel on its \(space)")
     }
@@ -287,6 +289,8 @@ extension LittleWindowController {
             // A click on the card below a shrunk bar keeps it; another window or app closes it.
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.commandBar.isOpen else { return }
+                // Another app's panel over Cra (a clipboard history, #2793) keeps the keys, and the card is there to paste into.
+                if NSApp.otherAppsPanelHasKeys { return }
                 if NSApp.isActive, NSApp.keyWindow === self.window { self.commandPanel.makeKeyAndOrderFront(nil); return }
                 if NSApp.keyWindow === self.commandPanel { return }
                 // A test copy runs behind other apps (CRA_TEST_BACKGROUND): it never has the focus to lose.
@@ -307,7 +311,8 @@ extension LittleWindowController {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.commandBar.isOpen else { return }
                 // Another app took them (⌘Tab away right after ⌘T): they stay there (#1427).
-                guard CommandBarClosing.takesKeysBack(secondsOpen: open, byClick: click, craActive: NSApp.isActive) else {
+                guard CommandBarClosing.takesKeysBack(secondsOpen: open, byClick: click, craActive: NSApp.isActive,
+                                                      otherAppsPanel: NSApp.otherAppsPanelHasKeys) else {
                     self.commandBarLostTheKeys()
                     return
                 }
@@ -416,7 +421,17 @@ extension LittleWindowController {
         peekParent?.syncPeekAddress()
         guard !isIncognito else { return }
         BrowserManager.watchDeletedPages(browser, store: store)
+        savedVisit = nil
+        guard HistoryVisits.counts(statusCode: statusCode) else { return }
         store.recordVisit(url: url, title: title, profile: state.profileID)
+        savedVisit = url
+    }
+
+    /// As a tab's: a page that only sent the window on was no visit (#2928).
+    func browser(_ browser: CraBrowser, pageSentOnFromURL url: String) {
+        guard savedVisit == url else { return }
+        savedVisit = nil
+        store.takeBackVisit(url: url)
     }
 
     func browser(_ browser: CraBrowser, didLoadFavicon image: NSImage, forURL iconURL: String) {

@@ -128,6 +128,7 @@ final class SidebarView: NSView {
     var debugURLFieldLook: String { topBar.debugURLFieldLook }
     /// Scenarios (#1492): the URL field's slides since the last readout.
     func debugTakeURLFieldSlides() -> String { topBar.debugTakeURLFieldSlides() }
+    func debugTakeURLFieldGlassFades() -> String { topBar.debugTakeURLFieldGlassFades() }
     /// Scenarios (#1748): the URL field's buttons as they come and go, after the header's update when `refresh` asks.
     func debugURLFieldReveal(refresh: Bool) -> String { topBar.debugURLFieldReveal(refresh: refresh) }
     /// Scenarios (#1489): the fade over a long address.
@@ -144,6 +145,7 @@ final class SidebarView: NSView {
     var debugAddressRow: String { topBar.debugAddressRow }
     func debugPressAddressRow(_ key: String) -> Bool { topBar.debugPressAddressRow(key) }
     private let pager: SpacePagerView
+    func spaceViewAtPress(_ event: NSEvent) -> NSView? { pager.viewAtPress(event) }
     private let trayHost: DownloadsTrayView
     private let player: NowPlayingTrayView
     private let trayMask = CAGradientLayer()
@@ -348,6 +350,8 @@ final class SidebarView: NSView {
     var debugIslandHits: String { player.debugIslandHits }
     func debugIslandSpot(_ name: String) -> NSPoint? { player.debugIslandSpot(name) }
     func debugSetPlayerOpen(_ open: Bool) { player.debugSetOpen(open) }
+    func debugPressPlayerVolume() { player.debugPressVolume() }
+    var debugPlayerContents: String? { player.debugContents }
 
     required init?(coder: NSCoder) { fatalError() }
 
@@ -1035,6 +1039,7 @@ final class SidebarTopBarView: NSView {
     var debugURLFieldShows: String { pill.isHidden ? "hidden" : pill.shownText }
 
     func debugTakeURLFieldSlides() -> String { pill.isHidden ? "hidden" : pill.debugTakeSlides() }
+    func debugTakeURLFieldGlassFades() -> String { pill.isHidden ? "hidden" : pill.debugTakeGlassFades() }
     /// The field's buttons as they come and go (#1748); `refresh` runs the header's update first, as any change it watches
     /// does: one while the buttons faded out cut them and the address's mask away at once.
     func debugURLFieldReveal(refresh: Bool) -> String {
@@ -1090,6 +1095,10 @@ final class SidebarTopBarView: NSView {
         self.actions = actions
         super.init(frame: .zero)
         pill.actions = actions
+        pill.onPinOrderChanged = { [weak self] in
+            self?.sync()
+            self?.layoutSubtreeIfNeeded()
+        }
         pill.onCommit = { [weak actions] in actions?.commitAddress($0) }
         addSubview(pill)
         sync()
@@ -1345,11 +1354,13 @@ final class SidebarTopBarView: NSView {
             }
         }
         if compact {
-            // ← → ↻ 2 pt apart (32 pt), 6 pt from the edge, centred on the same line.
+            // ← → ↻ 2 pt apart (32 pt), 6 pt from the edge, their boxes 1 pt above the lights beside the toggle's and
+            // their glyphs on them, as Arc's (AX: all four at y 7 beside lights at y 16..32, #2893).
             if navRow, !narrow {
                 for (b, box) in zip(nav, SidebarHeaderLayout.navButtons(width: Double(w))) {
-                    b.frame = NSRect(x: box.x, y: CraMetrics.titleRowCenter - box.size / 2, width: box.size, height: box.size)
-                    b.glyphDrop = 0
+                    let row = SidebarHeaderLayout.titleRowBox(centre: Double(CraMetrics.titleRowCenter), height: box.size)
+                    b.frame = NSRect(x: box.x, y: CGFloat(row.y), width: box.size, height: box.size)
+                    b.glyphDrop = CGFloat(row.glyphDrop)
                 }
             }
             pill.frame = NSRect(x: 8, y: CraMetrics.titleAreaHeight + 2, width: w - 16, height: pill.height)
@@ -1815,6 +1826,12 @@ final class SidebarURLPill: NSView, NSTextFieldDelegate {
         defer { debugSlides = [] }
         return debugSlides.isEmpty ? "none" : debugSlides.joined(separator: " ")
     }
+    /// And the magnifier's fades since the last readout, each "in|out <from>-<to>/<seconds>".
+    private var debugGlassFades: [String] = []
+    func debugTakeGlassFades() -> String {
+        defer { debugGlassFades = [] }
+        return debugGlassFades.isEmpty ? "none" : debugGlassFades.joined(separator: " ")
+    }
 
     /// The text (and an arriving magnifier) start `dx` from home and slide back, ease-out (#1492). A leaving
     /// magnifier slides out the same way on a stand-in of its own, so a refresh mid-slide can't cut it short.
@@ -1832,6 +1849,19 @@ final class SidebarURLPill: NSView, NSTextFieldDelegate {
             a.timingFunction = CAMediaTimingFunction(name: .easeOut)
             a.fillMode = .both
             l.add(a, forKey: "slide1492")
+        }
+        // The magnifier alone fades; the address and placeholder keep the full slide (#1492).
+        func fadeGlass(_ layer: CALayer, entering: Bool) {
+            let look = entering ? SidebarAddressField.glassArrives : SidebarAddressField.glassLeaves
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = look.from
+            fade.toValue = look.to
+            fade.duration = look.seconds
+            fade.timingFunction = CAMediaTimingFunction(name: entering ? .linear : .easeIn)
+            fade.fillMode = .both
+            fade.isRemovedOnCompletion = entering
+            layer.add(fade, forKey: "magnifierFade")
+            debugGlassFades.append("\(entering ? "in" : "out") \(String(format: "%g-%g/%g", look.from, look.to, look.seconds))")
         }
         slidesRunning += 1
         // The field clips to its own rounded edge with a mask, not masksToBounds: once masksToBounds has been on and off,
@@ -1852,7 +1882,10 @@ final class SidebarURLPill: NSView, NSTextFieldDelegate {
             if self.slidesRunning == 0 { self.layer?.mask = nil }
         }
         slide(labelLayer, from: dx, to: 0)
-        if !glass.isHidden { slide(glass, from: dx, to: 0) }
+        if !glass.isHidden {
+            slide(glass, from: dx, to: 0)
+            fadeGlass(glass, entering: true)
+        }
         if glassLeaves {
             let ghost = SidebarFieldGlass()
             CATransaction.begin()
@@ -1867,11 +1900,12 @@ final class SidebarURLPill: NSView, NSTextFieldDelegate {
             let a = CABasicAnimation(keyPath: "transform.translation.x")
             a.fromValue = 0
             a.toValue = -dx
-            a.duration = duration
+            a.duration = SidebarAddressField.glassLeaves.seconds
             a.timingFunction = CAMediaTimingFunction(name: .easeOut)
             a.fillMode = .forwards
             a.isRemovedOnCompletion = false
             ghost.add(a, forKey: "slide1492")
+            fadeGlass(ghost, entering: false)
             CATransaction.commit()
         }
         CATransaction.commit()
@@ -1896,6 +1930,7 @@ final class SidebarURLPill: NSView, NSTextFieldDelegate {
 
     /// Whether the pins go in this field (else in the grid over the favorites), for its width.
     private var pinsInField = true
+    var onPinOrderChanged: (() -> Void)?
     /// A WebKit page's service: the pins dim and say why (docs/protected-media.md).
     private var protectedMedia: String?
     /// Reader's button (#1202): the page has an article, or Reader shows.
@@ -1939,6 +1974,11 @@ final class SidebarURLPill: NSView, NSTextFieldDelegate {
                 b.configure(symbol: nil, image: icons[id] ?? nil, help: state.help,
                             enabled: state.enabled, width: 28, iconSize: 16, tint: colors.textSecondary)
                 b.action = { actions.runExtension(id) }
+                b.pinIdentity = { [weak self] in
+                    guard let self, self.accessoryStrip.takesPointer else { return nil }
+                    return .init(id: id, profile: self.pinsProfile)
+                }
+                b.settlePinOrder = { [weak self] in self?.onPinOrderChanged?() }
                 b.menuProvider = { [weak self] in
                     ExtensionStore.shared.entries.first { $0.extensionID == id }.map {
                         ExtensionsMenu.actionMenu(for: $0, profile: self?.pinsProfile ?? "Default", open: { actions.openURL($0) })
@@ -2067,7 +2107,9 @@ final class SidebarURLPill: NSView, NSTextFieldDelegate {
             right -= 28
             v.frame = NSRect(x: right, y: (h - 28) / 2, width: 28, height: 28)
             if let button = v as? ToolbarGlyphButton {
-                button.cornerRadius = Self.accessoryCorner
+                button.cornerRadius = CraMetrics.roundness.radius(arc: Self.accessoryCorner, side: 28)
+            } else if let button = v as? SidebarGlyphButton {
+                button.corner = Self.accessoryCorner
             } else {
                 v.layer?.cornerRadius = Self.accessoryCorner
             }
@@ -2571,9 +2613,7 @@ final class SpaceDockView: NSView {
                 return c
             }()
             // A dot until a theme is chosen, then the picked icon (SpaceCreationDraft.dockMark).
-            // A picture is tinted as it will be once the space is made (SidebarStore.createSpace).
-            c.show(icon: pending.themeChosen ? pending.icon : .none, title: L10n.tr("Create Space"),
-                   tinted: pending.icon.image.map(SpaceIconImage.tintsByDefault) ?? false)
+            c.show(icon: pending.themeChosen ? pending.icon : .none, title: L10n.tr("Create Space"))
         }
         for s in spaces {
             let c = cells[s.id] ?? {
@@ -2582,7 +2622,7 @@ final class SpaceDockView: NSView {
                 row.addSubview(c)
                 return c
             }()
-            c.show(icon: s.icon, title: s.title, tinted: s.tintsIconImage)
+            c.show(icon: s.icon, title: s.title)
         }
         // The spaces an agent works in wear its face, its tip naming the agents and how many of the space's tabs.
         let withAgents = MCPAgentPresence.spacesWithAgents(agentTabs, spaceOf: { store.spaceID(ofItem: $0) })
@@ -3028,22 +3068,20 @@ final class SpaceCellView: NSView, ArcTooltipTarget {
     private let symbol = NSImageView()
     private var symbolName: String?
     /// A picture the user chose (Space.iconImage) in the emoji's place. It sits in `emojiHolder`, so
-    /// it gets the same dimming and desaturation as an emoji while the cell isn't lit, and shows in
-    /// its own colours while it is.
+    /// it gets the same dimming and desaturation as an emoji while the cell isn't lit.
     private let picture = NSImageView()
-    /// What `picture` shows: a picture and whether it's drawn in the ink. nil while it shows none.
-    private struct ShownPicture: Equatable { let data: Data; let tinted: Bool }
+    /// What `picture` shows, nil while it shows none. The two shades are drawn for one ink, so another ink draws them again.
+    private struct ShownPicture: Equatable { let data: Data; let style: SpaceIconTint.Style; var ink: NSColor?; var dark = false }
     private var shownPicture: ShownPicture?
-    /// The picture is drawn as a template in the ink (Space.iconImageTinted).
-    private var pictureTinted = false
     /// Arc's dot, outside `emojiHolder` so its own ink sets how faint it is.
     private let dot = CALayer()
     private var icon = SpaceIcon.none
     private var mark = SpaceDockMark.dot(diameter: SpaceDock.dotDiameter)
     /// What the cell shows for cra://debug?spaceDockPictures: its mark, then " picture" while the picture shows and
-    /// " tinted" when it's drawn in the ink.
+    /// " tinted" when it's drawn in the ink, or " two shades" of it.
     var pictureLabel: String {
-        markLabel + (picture.superview != nil && !picture.isHidden ? " picture" + (picture.image?.isTemplate == true ? " tinted" : "") : "")
+        guard picture.superview != nil, !picture.isHidden, let image = picture.image else { return markLabel }
+        return markLabel + " picture" + (image.isTemplate ? " tinted" : shownPicture?.style == .twoShades ? " two shades" : "")
     }
 
     /// What the cell draws, for the dock's debug readout: the emoji, the symbol's name or `dot8`.
@@ -3096,8 +3134,7 @@ final class SpaceCellView: NSView, ArcTooltipTarget {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func show(icon: SpaceIcon, title: String, tinted: Bool) {
-        pictureTinted = tinted
+    func show(icon: SpaceIcon, title: String) {
         self.icon = icon
         self.title = title
         setAccessibilityLabel(title)
@@ -3144,7 +3181,7 @@ final class SpaceCellView: NSView, ArcTooltipTarget {
         emojiHolder.isHidden = { if case .dot = mark { return true } else { return false } }()
         dot.isHidden = !emojiHolder.isHidden
         symbol.contentTintColor = colors.textPrimary
-        // A tinted picture takes the symbol's ink (Space.iconImageTinted).
+        // A picture of one colour takes the symbol's ink (SpaceIconTint).
         picture.contentTintColor = colors.textPrimary
         let fade: SidebarHoverFade? = animated && !squeezed && window != nil && swipeInk == nil && !ReduceMotion.isOn ? .space : nil
         refreshInk(fade: fade)
@@ -3256,11 +3293,25 @@ final class SpaceCellView: NSView, ArcTooltipTarget {
     }
 
     private func showPicture(_ data: Data?) {
-        // The picture and its tint are one thing drawn: either changing draws it again.
-        let shown = data.map { ShownPicture(data: $0, tinted: pictureTinted) }
+        let shown = data.map { data in
+            let style = SpaceIconTint.style(isOneColor: SpaceIconImage.isOneColour(data), open: selected)
+            return style == .twoShades ? ShownPicture(data: data, style: style, ink: colors.textPrimary, dark: colors.isDark)
+                : ShownPicture(data: data, style: style)
+        }
         guard shownPicture != shown else { return }
+        // The same picture as its space opens or closes fades, as the dock's ink does.
+        if let old = shownPicture, let shown, old.data == shown.data, old.style != shown.style, window != nil, !ReduceMotion.isOn {
+            let fade = CATransition(), c = SidebarHoverTiming.spaceDockCurve
+            fade.type = .fade
+            fade.duration = SidebarHoverTiming.spaceDock
+            fade.timingFunction = CAMediaTimingFunction(controlPoints: Float(c.x1), Float(c.y1), Float(c.x2), Float(c.y2))
+            picture.layer?.add(fade, forKey: "pictureStyle")
+        }
         shownPicture = shown
-        picture.image = shown.flatMap { SpaceIconImage.image($0.data, points: 16, template: $0.tinted) }
+        picture.image = shown.flatMap {
+            guard let ink = $0.ink else { return SpaceIconImage.picture($0.data, points: 16) }
+            return SpaceIconImage.twoShades($0.data, points: 16, ink: ink, dark: $0.dark)
+        }
         picture.isHidden = data == nil
         if picture.superview == nil { picture.imageScaling = .scaleProportionallyDown; emojiHolder.addSubview(picture) }
     }

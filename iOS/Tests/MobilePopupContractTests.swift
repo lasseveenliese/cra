@@ -4,15 +4,39 @@ import Foundation
 // The assertions check its returned navigation owner and original request, not view rendering.
 final class WKWebViewConfiguration {}
 final class UIImage {
-    init?(contentsOfFile: String) { return nil }
-    func jpegData(compressionQuality: Double) -> Data? { nil }
+    init() {}
+    init?(contentsOfFile: String) {
+        guard FileManager.default.fileExists(atPath: contentsOfFile) else { return nil }
+    }
+    let encoding = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+    var pauseWrite = false
+    var resumed = false
+    func jpegData(compressionQuality: Double) -> UIImage? {
+        if !pauseWrite { pause() }
+        return self
+    }
+    func pause() {
+        encoding.signal()
+        resumed = resume.wait(timeout: .now() + 5) == .success
+    }
     /// A capture that came back black (ImageSampling.swift): never one here.
     var looksBlank: Bool { false }
+    var isBlurred = false
+    func blurredBeyondReading() -> UIImage? {
+        let result = UIImage()
+        result.isBlurred = true
+        return result
+    }
 }
-// CraCore's PageEngine (ProtectedMedia.swift), which PageHistory names, without the rest of that file.
-public enum PageEngine: String, Equatable, Sendable {
-    case chromium
-    case webKit
+extension FileHandle {
+    func write(contentsOf image: UIImage) throws {
+        try write(contentsOf: Data([42]))
+        if image.pauseWrite { image.pause() }
+        try write(contentsOf: Data([43]))
+    }
+}
+extension TabStore {
+    static func waitForFiles() { encoding.sync {} }
 }
 final class WKBackForwardListItem {}
 final class WKBackForwardList { var currentItem: WKBackForwardListItem? }
@@ -77,19 +101,135 @@ final class PopupOwner: WebPageDelegate {
                            for: WKNavigationAction(request: request), windowFeatures: WKWindowFeatures()) == nil,
               "an unowned page cannot open a popup")
         storeOwnership()
+        try! archivedFiles()
         print("Mobile popup ownership: \(checks) checks passed")
     }
+    static func archivedFiles() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("cra-archive-\(UUID())")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let now = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        func tab(_ age: Double) -> MobileTab {
+            MobileTab(url: "https://example.org/\(age)", lastActive: now.addingTimeInterval(-age))
+        }
+        let space = UUID(), open = tab(0)
+        var added = tab(50_000), oldest = tab(200_000)
+        added.space = space
+        oldest.space = space
+        var archive = (0..<500).map { tab(100_000 + Double($0)) }
+        archive[499].space = space
+        var seed = MobileTabsDocument(tabs: [open, added, oldest], selected: open.id, archived: archive)
+        seed.lockedSpaces = [space]
+        try JSONEncoder().encode(seed).write(to: folder.appendingPathComponent("tabs.json"))
+        let store = TabStore(directory: folder, now: { now })
+        func files(_ id: UUID) -> [URL] {
+            [folder.appendingPathComponent("Snapshots/\(id).jpg"), folder.appendingPathComponent("PageHistory/\(id).json")]
+        }
+        let lost = archive.last!.id
+        for (index, url) in [open.id, added.id, oldest.id, lost].flatMap(files).enumerated() {
+            try Data([UInt8(index)]).write(to: url)
+        }
+        let evicted = files(lost) + files(oldest.id)
+        let original = try evicted.map { try Data(contentsOf: $0) }
+        let interrupted = files(lost)[0].appendingPathExtension("tmp")
+        try Data([2]).write(to: interrupted)
+        let oldPage = store.page(for: added)
+        let openPage = store.page(for: open)
+        let capture = UIImage()
+        store.setSnapshot(capture, for: store.page(for: oldest))
+        check(capture.encoding.wait(timeout: .now() + 5) == .success, "the oldest incoming tab has a capture in progress")
+        weak var superseded: UIImage?
+        do {
+            let queued = UIImage()
+            queued.resume.signal()
+            store.setSnapshot(queued, for: openPage)
+            superseded = queued
+        }
+        let latest = UIImage()
+        latest.resume.signal()
+        store.setSnapshot(latest, for: openPage)
+        check(superseded == nil, "a cancelled capture releases its image while queued")
+        weak var picture = store.snapshot(lost)
+        check(picture?.isBlurred == true, "a locked tab in the archive has a blurred preview")
+        store.archiveStale(after: .after(.twelveHours))
+        store.removeArchived([lost])
+        check(picture == nil, "eviction drops the cached blurred preview")
+        check(store.snapshot(lost) == nil && store.snapshot(oldest.id) == nil, "a pending eviction cannot reveal a locked preview")
+        let file = folder.appendingPathComponent("tabs.json")
+        let saved = folder.appendingPathComponent("previous.json")
+        try fm.moveItem(at: file, to: saved)
+        try fm.createDirectory(at: file, withIntermediateDirectories: false)
+        try Data([3]).write(to: file.appendingPathComponent("busy"))
+        store.saveNow()
+        check(fm.fileExists(atPath: file.appendingPathComponent("busy").path), "the document replacement failed")
+        capture.resume.signal()
+        TabStore.waitForFiles()
+        check(capture.resumed, "the failed save returned while the encoder was blocked")
+        check(zip(evicted, original).allSatisfy { (try? Data(contentsOf: $0.0)) == $0.1 },
+              "a failed save preserves both pairs of files")
+        try fm.removeItem(at: file)
+        try fm.moveItem(at: saved, to: file)
+        let prior = TabStore(directory: folder)
+        check(prior.tabs == seed.tabs && prior.selected == open && prior.archived == archive, "a failed write leaves the old session readable")
+
+        let retry = UIImage()
+        store.setSnapshot(retry, for: openPage)
+        check(retry.encoding.wait(timeout: .now() + 5) == .success, "another capture started before the retry")
+        store.saveNow()
+        let reopened = TabStore(directory: folder)
+        let expected = [added] + Array(archive.dropLast())
+        check(reopened.tabs == [open] && reopened.selected == open && reopened.archived == expected,
+              "the smaller session is already on disk while the encoder is blocked")
+        retry.resume.signal()
+        TabStore.waitForFiles()
+        check(retry.resumed, "saving did not wait for a blocked encoder")
+        check((try? Data(contentsOf: files(open.id)[0])) == Data([42, 43]), "a complete JPEG replaces the old picture")
+        check(files(oldest.id).allSatisfy { !fm.fileExists(atPath: $0.path) }, "a successful retry releases the oldest incoming tab")
+        check(!fm.fileExists(atPath: interrupted.path), "eviction removes a partial write from a previous run")
+        check(files(lost).allSatisfy { !fm.fileExists(atPath: $0.path) }, "eviction removes both files for the oldest archived tab")
+        check(files(added.id).allSatisfy { fm.fileExists(atPath: $0.path) }, "a tab still in the archive keeps its files")
+        store.close(added.id)
+        check(files(added.id).allSatisfy { fm.fileExists(atPath: $0.path) }, "a late close leaves archived files alone")
+        check(reopened.snapshot(added.id)?.isBlurred == true && !reopened.listed.archived.contains(added),
+              "a retained tab is locked when the session reopens")
+        store.restore(added.id)
+        let restored = store.page(for: added)
+        check(restored !== oldPage && !store.setSnapshot(UIImage(), for: oldPage), "a late preview belongs to the old page")
+        store.removeArchived([added.id])
+        check(store.selected?.space == space && store.snapshot(added.id)?.isBlurred == true, "restoring the tab keeps its lock")
+        check(files(added.id).allSatisfy { fm.fileExists(atPath: $0.path) }, "a stale archive removal preserves a restored tab")
+
+        let partial = UIImage()
+        partial.pauseWrite = true
+        store.setSnapshot(partial, for: restored)
+        check(partial.encoding.wait(timeout: .now() + 5) == .success, "the restored tab is writing its preview")
+        let scratch = files(added.id)[0].appendingPathExtension("tmp")
+        check((try? Data(contentsOf: scratch)) == Data([42]), "the JPEG is only partly written")
+        store.archive(added.id)
+        store.clearArchive()
+        let removed = files(added.id) + [scratch]
+        check(removed.allSatisfy { !fm.fileExists(atPath: $0.path) }, "clearing history unlinks even a partial preview")
+        partial.resume.signal()
+        TabStore.waitForFiles()
+        check(partial.resumed, "clearing history did not wait for a blocked writer")
+        check(removed.allSatisfy { !fm.fileExists(atPath: $0.path) }, "finishing the write cannot recreate deleted files")
+        check(files(open.id).allSatisfy { fm.fileExists(atPath: $0.path) }, "clearing history preserves open pages")
+    }
+
     static func storeOwnership() {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cra-popup-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = TabStore(directory: directory, now: { Date(timeIntervalSinceReferenceDate: 42) })
-        let sourceTab = store.open(url: "https://source.example/")
+        let space = UUID()
+        let sourceTab = store.open(url: "https://source.example/", space: space)
         let source = store.page(for: sourceTab)
         let selectedPrivate = store.open(url: "https://private.example/", incognito: true)
         let request = URLRequest(url: URL(string: "https://source.example/popup")!)
         let popup = store.openPopup(configuration: WKWebViewConfiguration(), request: request, from: source)!
         check(store.selected?.id == popup.tabID && store.selected?.isIncognito == false,
               "a popup inherits its actual source, not a different selected private tab")
+        check(store.selected?.space == space, "a popup is of the Mac's space its source came from, and locks with it (#929)")
         check(store.tabs.contains { $0.id == selectedPrivate.id }, "an unrelated private tab left stays open until it is closed")
         check(store.existingPage(popup.tabID) === popup && popup.opener === source,
               "the returned popup and its source remain the store's live pages")

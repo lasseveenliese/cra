@@ -921,6 +921,8 @@ the Extensions ▸ Picture in Picture menu item and the page's own `requestPictu
   use, at the same size (before, Arc's default size in the top-right corner).
 - [O] Appears in a single frame (120 Hz recording: luminance over the window area jumps from
   20.7 to 138.5 between two consecutive frames; no scale or fade).
+  Chromium 159 fades its window in over 0.5 s (`PictureInPictureWidgetFadeAnimator`), in steps on the main thread;
+  Cra ends that as it takes the window over (#2889, `PictureInPictureWindow.opacity`, scenario pip-no-fade).
 - [O] Nothing is drawn on hover, click or Space-pause: captures at 0, 0.3, 0.8, 2 s after
   entering with slow and fast pointer sweeps, after clicking the window (it becomes key; a 10×10
   helper window appears at 0,1107) and after pausing with Space are pixel-identical to idle apart
@@ -953,6 +955,8 @@ already reached the overlay (acceptsFirstMouse lets it through; since #206 it no
 without the cursor it only looked dead. Drags are measured from each
 event's own screen location; `cra.log` gets `pip: move`, `pip: resize <edge> from W×H`, `pip: resized
 <edge> W×H → W×H` (with "asked" when Chromium kept another size) and `pip: overlay has no parent window`.
+A corner follows whichever way the pointer went further; a sideways drag inward that drifts outward still makes the window
+smaller (#2894, 27 Dec; Arc's own rule wasn't measured), and the controls move in the same frame as the video.
 Swiping (4 Nov, reported on X): Arc's PiP follows two fingers on the trackpad and is thrown into a screen corner;
 its placement enum is `screen(corner) | offscreen | absolute(rect)` with corners topLeft/topRight/bottomLeft/
 bottomRight next to spring presets firm/firmSlow/springy… (strings, Arc 1.171; their values are under "Arc's spring
@@ -2566,8 +2570,11 @@ the arm64 slice. [O] = observed, [I] = inferred.
   (`UI/Updates/UpdaterWindow.swift`, pixel-matched to the capture above), sidebar banners (`UI/Updates/UpdateBanner.swift`,
   Arc's copy, Cra's card style since Arc's was not captured), Cra menu ▸ Check for Updates… after the import item,
   Settings ▸ Advanced ▸ "Automatically update Cra". The automatic restart waits for 10 min in the background with
-  2 min without input, or 30 min without input, and holds off for downloads, sheets, Little Windows, Picture in
-  Picture, the import and any power assertion Cra holds (Chromium's media wake locks); the relaunch doesn't take focus.
+  2 min without input, or 30 min without input, and holds off for downloads, sheets, Little Windows, incognito windows
+  with a page, Picture in Picture, the import and any power assertion Cra holds (Chromium's media wake locks); the
+  relaunch doesn't take focus. Since #2909 (27 Dec 2026) it also waits 10 min after a download ended and for a page with
+  unsaved work, Arc's "one of the web contents reported unsaved work": `UpdateRestartHold` runs each page's beforeunload
+  handlers without leaving it, and asks a page that wants to stay again after 10 min.
   Verified with local appcasts (renamed CraUpd test bundle, LSEnvironment for the relaunch): background download →
   banner → idle restart, auto-download off → "New Cra Version Available" → Download → Install and Relaunch, and the
   "Cra Updated!" banner after each, all ad-hoc signed.
@@ -2729,7 +2736,8 @@ Arc's popup this time, so geometry is not measured.
   - An extension's pin badge fades in and out over 0.1 s. It is a full 14 pt circle: 28 % white, or #F0F0F0 once pinned.
     The pin is cut out of it and shows the tile behind. No gap shows round the badge at 1x.
   - Every glyph in a circle is cut out of it, a boost's sparks too. A circle that is off is about 28 % white over the
-    popover (75 to 125, 90 to 137), where Cra's is an opaque #6A6A6F on dark.
+    popover (75 to 125, 90 to 137), and a row's second line about 47 % white (75 to 159, 86 to 169). Cra matches both on
+    dark; its solid #6A6A6F and #979798 sank into the mid-grey popover a white page gives (#2918).
   - An extension's tip has its square bottom left corner 5.5 pt inside the tile's top right one; Pin's and Unpin's has its
     square top left corner 1.5 pt right of and 2 pt below the badge's middle.
   - A boost's name has the row to its end (cut at "Increase width of comm…", so 174 to 177 pt). With the pointer on the
@@ -3350,6 +3358,7 @@ Request from a Cra user (DM, 31 Oct): "the split tabs being pinned, I also need 
   `FavoriteTileModel.cells` + `FavoriteTileMetrics.cut` (an even-odd mask, dropped while the split is open), a
   click opens the split on the pressed pane, the tooltip names the hovered pane, the menu is the split row's with
   "Remove from Favorites" first. Not seen in Arc: the open split's icons (offline Arc had no favicons).
+  A split with an icon of its own (Change Icon…) is one uncut tile with that icon, as its row; not compared with Arc.
 
 ### Folder previews (Arc 1.171, 31 Oct 2026, Swift metadata + offline Arc, 120 fps recordings)
 - [O static] `Previews.FolderPreviewState { itemID, title, allPossibleChildren: [FolderPreviewItem] }`,
@@ -3548,8 +3557,8 @@ Theme palettes in a hand-built space can be borrowed; only the `background` styl
   palette's `backgroundExtra` for the space's scheme: dark = 15 % of `shadedDark` (#110D00 for #6F5600), light =
   near-white (#FEFDFC); title white ~81 % / black ~85 %; disabled glyphs a third of the foreground; hover square
   24 × 23 pt, white 7 % / black 8 %; favicon placeholder foreground ~15 %. Rest: newest card only, 33 pt: favicon,
-  previous, play/pause, next, volume, laid out like an HStack (glyphs 16 / 13 / 8.5 / 13 / 19 pt, equal gaps,
-  14 pt in on the left, 12.5 on the right); up to two more peek out, each 7 pt higher, 5 pt narrower a side and
+  previous, play/pause, next, volume, laid out like an HStack (slots 16 / 13 / 8.5 / 13 / 16 pt, equal gaps,
+  14 pt in on the left, 13.5 on the right: Arc 1.176.1 at 2x in a 298 pt sidebar, #2764); up to two more peek out, each 7 pt higher, 5 pt narrower a side and
   0.2 fainter, the second showing the tops of its controls at ~15 % (raised 7.25 pt). Hover: all cards 65.5 pt,
   title row (tab title, 13 pt, 14.5 pt in, centred 16.25 pt from the top; Picture in Picture glyph (`pip` at 12 pt, from the binary, #434) 15.5 pt wide
   centred 45.5 pt from the right on video tabs; ✕ 11 pt centred 21.75 pt from the right), stacked upward 5 pt
@@ -3844,6 +3853,8 @@ Cra's runs switch tabs with `cra://debug?selectTab=` in a CRA_TEST_BACKGROUND co
   `DeveloperBarPanelTests` and the `developer-bar-command-l` scenario.
   Pinned by `SidebarAddressPanelTests` and the `sidebar-address-panel` scenario. Not measured: whether Arc's
   panel grows while typing (Cra keeps the width it opened with).
+- Cra (#2927): the rows under ⌘L's address are the other pages it begins, its scheme and `www.` aside (CraCore
+  `TypedAddress`). The page in front stays out, by the reporter's wish; whether Arc's ⌘L lists it wasn't measured.
 
 ## Sidebar toggle and the command bar's leading glyph (Arc 1.171, 1 Nov 2026, issue #50, live captures at 2x)
 
@@ -6659,6 +6670,13 @@ picture.
 - **Cra's history.json from before #609 has no profiles**, so `CommandBarProfileScope` suggested it
   everywhere. Each profile's own Chromium `History` (`urls.url`) says whose a page was: on one real
   profile pair, 4,752 of 4,757 such entries were found, 12 of them in both (#729).
+- **Redirects and errors (#2928, 27 Dec 2026).** The reporter's Arc never suggested the address a Gmail link goes through
+  (`https://www.google.com/url?q=…`). Not measured here: Arc is switched off. Chromium hides an address that answered with
+  an error from the omnibox and lists only the end of a redirect chain on chrome://history. Cra's bar follows both
+  (`HistoryVisits`, `engine/chromium/cra/history.mm`).
+  - A link pasted in the bar counts as typed, so "youtu" completed to a `youtu.be` link. A site's name now completes only
+    to a page or to a site's own address (`HistoryEntry.completesName`; "gm" still gives gmail.com). An import leaves out
+    the other browser's redirects by the same marks (`HistoryVisits.chromiumVisits`).
 - **Open question:** how Arc's bar ranks `searchHistory`'s results against open tabs, and its
   `maxResults`. Neither is in the strings.
 

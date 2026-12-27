@@ -55,6 +55,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
     var scrollMonitor: Any?
     var childClickMonitor: Any?
     var middleClickMonitor: Any?
+    /// The middle button's last press only ended an interrupted space swipe (pressEndsSpaceSwipe).
+    var middlePressDropped = false
     enum SwipeAxis { case undecided, horizontal, vertical }
     var swipeAxis = SwipeAxis.vertical
     /// A space or Library swipe is under the fingers: begun, its release not yet seen.
@@ -108,6 +110,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
     var leavesFullScreenOnceIn = false
     /// From the window starting for the Dock until it has landed again: its shadow is the system's (refreshShadow, #2673).
     var dockTrip = WindowDockTrip()
+    /// In Stage Manager's strip, and on the way out of it (lookAtStage, #2887).
+    var stageTrip = WindowStageTrip()
+    /// cra://debug?stageStrip: whether the window is in the strip, or in use on the stage, as a test has it; nil asks the
+    /// window server.
+    var debugInStrip: Bool?
     /// Cra is putting the window back into full screen (enterSavedFullScreen: a launch, a return from the menu bar, a
     /// new window from a full-screen one, #426): the user didn't just ask, so no toast (#1398).
     var restoringFullScreen = false
@@ -143,6 +150,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
     var hasHomePage = false
     /// Whether a card shows the home page now.
     var homeShown = false
+    /// In the card while the space in front is locked (syncLockedPage, #929).
+    var lockedPage: LockedSpaceView?
     /// The New Tab ⌘T made for the home page, until it gets a page or closes.
     var homeTabID: UUID?
     /// The bar is open in the home page, its field and rows drawn there, not in the middle of the window.
@@ -223,7 +232,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
     var sidebarPresentation: SidebarPresentation {
         SidebarPresentation(sidebarVisible: sidebarVisible, hasSelectedTab: selectedTabID != nil,
                             folderPreviewOpen: FolderPreviewController.shared.isOpen, pageFullscreen: shell.contentFullscreen,
-                            homePageFillsWindow: HomePage.fillsEmptyWindow(opens: store.settings.newTabOpens),
+                            homePageFillsWindow: HomePage.fillsEmptyWindow(opens: store.settings.newTabOpens)
+                                && !store.isLocked(space: focusedSpaceID),
                             hiddenByToggle: sidebarHiddenInEmptySpace == focusedSpaceID && selectedTabID == nil)
     }
     /// The space whose empty window Toggle Sidebar last hid the sidebar in, until a tab or another space comes to the
@@ -589,6 +599,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
             guard let self else { return }
             self.sidebarUI.windowActive = self.shell.windowActive
             self.floatingSidebar?.refreshBackdrop()
+            self.stageMayHaveChanged()
             // The system's shadow is smaller round a window not in use; so is the drawn one.
             self.refreshShadow()
         }
@@ -596,6 +607,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
         // However the window is ordered (in front, out, put away, AppleScript's visible), its drawn shadow goes with it,
         // as it is no longer attached to it (#1693).
         (window as? CraWindow)?.onOrdered = { [weak self] in self?.drawnShadow?.place() }
+        // A page's own full screen takes the shadow off its Space and back (#2810).
+        observers.observe(WebKitBrowser.fullscreenChanged) { [weak self] _ in
+            MainActor.assumeIsolated { self?.drawnShadow?.place() }
+        }
         observers.observe(DownloadHistory.hidRow) { [weak self] note in
             guard let row = note.object as? DownloadHistory.Listed else { return }
             MainActor.assumeIsolated { self?.takeBinIfHidden(row) }
@@ -641,6 +656,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
     var offScreenTimer: Timer?
     /// A see-through window's shadow, drawn once under it (refreshShadow).
     var drawnShadow: DrawnWindowShadow?
+    var shadowWaitsForMouseUp = false
     /// The light line inside the window's edge while the system's shadow is off (refreshShadow, #1881).
     var windowRim: WindowRimLayer?
 
@@ -1001,6 +1017,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
         }
         sidebarActions.newProfile = { [weak self] id in self?.showNewProfileDialog(forSpace: id) }
         sidebarActions.manageSpaces = { [weak self] in self?.showManageSpaces() }
+        sidebarActions.lockSpace = { [weak self] s in self?.app.lockSpace(s, over: self?.window) }
+        sidebarActions.unlockSpace = { [weak self] id in self?.app.unlockSpace(id) }
+        sidebarActions.removeSpaceLock = { [weak self] id in self?.app.removeSpaceLock(id) }
         sidebarActions.deleteSpace = { [weak self] s in self?.app.confirmDeleteSpace(s, in: self?.window) }
         sidebarActions.toggleSidebar = { [weak self] in self?.toggleSidebar() }
         sidebarActions.toggleLibrary = { [weak self] in
@@ -1025,17 +1044,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
         sidebarActions.restoreArchived = { [weak self] id in
             guard let self else { return }
             // Air Traffic Control names the place first, as in Arc (#2320).
-            var routed: UUID?
-            if let url = self.store.archive.first(where: { $0.id == id })?.previewURL {
-                switch self.store.settings.destination(forRestoredURL: url) {
-                case .space(let space)?: routed = space
-                case .littleWindow(let space)?:
-                    self.app.openLittleWindow(url: url, space: self.app.openableSpace(space))
-                    return self.store.removeFromArchive(id)
-                case .mostRecentSpace?, nil: break
-                }
-            }
-            guard let tab = self.store.restoreArchived(id, select: false, into: routed) else { return }
+            let route = self.app.routeArchived(id)
+            guard !route.opened, let tab = self.store.restoreArchived(id, select: false, into: route.space) else { return }
             self.toastRestoredTab(tab.id)
         }
         sidebarActions.resetPinnedTab = { [weak self] id in self?.resetPinnedTab(id) }
@@ -1554,6 +1564,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
 
     func browserManagerDidUpdate(_ tabID: UUID) {
         EngineTabGroups.shared.pageUpdated(tabID)
+        ExtensionTabs.shared.pageUpdated(tabID)
         LinkSummaryPreviewController.shared.validate(windowID: windowID)
         syncSidebarUI()
         let colors = browsers.runtimes.compactMapValues { $0.backgroundColor.isEmpty ? nil : $0.backgroundColor }
@@ -1711,6 +1722,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
             if !isIncognito, let sourceTab, let sourceBrowser, !sourceBrowser.isIncognito, !sourceBrowser.isAgent {
                 MCPServer.shared.noteDownload(id: download.identifier, state: .removed, firstReport: false, tabID: sourceTab, browser: sourceBrowser)
             }
+            agentDownloadTabs[download.identifier] = nil
             CraLog.note("Download \(download.identifier) removed from Chrome's list")
             DownloadHistory.shared.removedByChrome(id: download.identifier)
             downloadWatchdog.refresh()
@@ -1756,9 +1768,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
             @unknown default: .interrupted
             }
             let firstReport = inserted && known == nil
-            if firstReport || state == .cancelled || state == .interrupted || state == .removed {
+            // A resumed download is in progress again; the rest of its progress is no news to an agent.
+            let resumed = state == .inProgress && known?.running == false
+            if firstReport || resumed || state != .inProgress {
                 MCPServer.shared.noteDownload(id: download.identifier, state: state, firstReport: firstReport, tabID: sourceTab, browser: sourceBrowser)
             }
+            agentDownloadTabs[download.identifier] = state == .inProgress ? sourceTab : nil
+        } else if reportFromCra, let tab = agentDownloadTabs.removeValue(forKey: download.identifier),
+                  let browser = browsers.runtime(for: tab)?.browser {
+            // The watchdog's report comes from no tab; an agent waiting for this download is told all the same.
+            MCPServer.shared.noteDownload(id: download.identifier, state: download.state == .complete ? .complete : .cancelled, firstReport: false,
+                                             tabID: tab, browser: browser)
         }
         // Progress and failures show in the downloads list, as in Arc (it has no download toast).
         if placed {
@@ -1886,6 +1906,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
     var finishedDownloadCount: Int { finishedDownloads.count }
     /// Downloads whose file flew to the bin: once each, after a save panel's answer when it asks (#1645).
     private var flownDownloads: Set<UInt32> = []
+    /// The tab each running download came from, for the watchdog's report. None from an incognito window.
+    private var agentDownloadTabs: [UInt32: UUID] = [:]
 
     /// Keeps the Library button's file current: its path once known, its Quick Look
     /// thumbnail once the download is complete (Arc showed a text file's page).
@@ -2253,7 +2275,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, BrowserM
         let view = SpaceEditorView(profiles: store.profiles, defaultProfileName: store.profileName(nil), initialProfile: initialProfile, searchEngines: engines,
                                    defaultEngineName: defaultEngine.name, onSave: { [weak panel] title, icon, theme, profile, newName, searchEngine in
             let id = store.createSpace(title: title, emoji: icon.emoji, symbol: icon.symbol, iconImage: icon.image,
-                                       tintsIconImage: icon.image.map(SpaceIconImage.tintsByDefault) ?? false, theme: theme).id
+                                       tintsIconImage: icon.image.map(SpaceIconImage.isOneColour) ?? false, theme: theme).id
             switch profile {
             case .existing(let p): store.setProfile(p, forSpace: id)
             case .new: store.setProfile(store.createProfile(name: newName).id, forSpace: id)

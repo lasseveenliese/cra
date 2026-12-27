@@ -54,10 +54,20 @@ extension BrowserManager {
     }
 
     /// The page menu's "Translate to <language>" (#1201): the engine hands it over, so it translates as the
-    /// popover's Translate does, on the Mac when Apple can.
+    /// popover's Translate does, on the Mac when Apple can. A row that said "Use Original" puts the page's own words
+    /// back (#2895); an engine that never asks for the title keeps translating.
     func browserRequestsPageTranslation(_ browser: CraBrowser) {
-        guard let id = tabID(of: browser) else { return }
-        translatePage(id)
+        guard let id = tabID(of: browser), let rt = runtimes[id] else { return }
+        let original = rt.pageMenuOffersOriginal
+        rt.pageMenuOffersOriginal = false
+        if original { revertTranslation(id) } else { translatePage(id) }
+    }
+
+    func browserPageTranslationMenuTitle(_ browser: CraBrowser) -> String? {
+        guard let id = tabID(of: browser), let rt = runtimes[id] else { return nil }
+        let title = rt.translation?.pageMenuTitle
+        rt.pageMenuOffersOriginal = title != nil
+        return title
     }
 
     /// The page menu's "Translate “…”" on selected text: translated on the Mac by Apple's framework and shown in Cra's

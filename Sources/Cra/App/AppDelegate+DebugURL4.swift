@@ -94,7 +94,12 @@ extension AppDelegate {
             return true
         }
         // commandBarShadow=<label> (#1049): the open bar's shadow panel (room round the bar, opacity, blur, drop).
+        // &resizeFirst=<w>x<h> (#2747): the window at that size first, the shadow read in the same turn, as each step of a
+        // drag of the window's edge draws it.
         if let label = dict["commandBarShadow"] {
+            if let size = dict["resizeFirst"]?.split(separator: "x").compactMap({ Double($0) }), size.count == 2, let w = main.window {
+                w.setFrame(NSRect(x: w.frame.minX, y: w.frame.maxY - size[1], width: size[0], height: size[1]), display: false)
+            }
             NSLog("Cra command bar shadow %@: %@", label, main.debugCommandBarShadow ?? "none")
             return true
         }
@@ -519,6 +524,8 @@ extension AppDelegate {
         // (#680: Edit ▸ Redo on an easel; a posted ⇧⌘Z doesn't match the menu as a typed one does).
         if let path = dict["menuPress"]?.split(separator: "/").map(String.init), path.count == 2 {
             let menu = NSApp.mainMenu?.items.first { $0.title == path[0] }?.submenu
+            // A menu filled as it opens (Extensions) has no rows before.
+            menu.map { $0.delegate?.menuNeedsUpdate?($0) }
             menu?.update()
             if let menu, let i = menu.items.firstIndex(where: { $0.title == path[1] }), menu.items[i].isEnabled {
                 menu.performActionForItem(at: i)
@@ -708,7 +715,8 @@ extension AppDelegate {
         // pip=<label>: Chromium's Picture in Picture window as Cra keeps it; pipKey=space|force asks
         // it to become key the ways Chromium can leave it open to that (#262); pipDrop=left|right|top|bottom
         // lets it go half past that edge of the screen, as a mouse drag does (#332; with the setting on, left and right
-        // tuck it away, and tucked= says where, #2680); pipClick=<n> clicks
+        // tuck it away, and tucked= says where, #2680); pipSnap=<w>x<h> sets its size as a window manager's snap does,
+        // through accessibility, with pipDrop= right after it; pipClick=<n> clicks
         // the video, as the last of n quick clicks (2: a double click, back to the tab); pipSeek=<0…1>
         // presses the scrubber that far along; pipSize=<0…1> resizes it to that share of its
         // display's width; pipButton=back|minimize|close clicks that hover button (#434); pipShow=1
@@ -756,6 +764,40 @@ extension AppDelegate {
             }
             return true
         }
+        // shadowResizeDrag=down|held|up|real: hold the button, optionally ending a live resize (held).
+        // Release it without another move or resize, then go back to the hardware button.
+        if let phase = dict["shadowResizeDrag"], let w = main.window {
+            switch phase {
+            case "down", "held":
+                DrawnWindowShadow.buttonDown = { true }
+                if phase == "held" {
+                    main.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: w))
+                }
+            case "up": DrawnWindowShadow.buttonDown = { false }
+            case "real": DrawnWindowShadow.buttonDown = { NSEvent.pressedMouseButtons & 1 != 0 }
+            default: break
+            }
+            return true
+        }
+        // stageStrip=1|0: the front window goes to Stage Manager's strip and out of use, or is clicked there (WindowStageTrip,
+        // #2887), as the window server lists it; stageStrip=real asks the window server again. solid is 1 with the window's
+        // look going out of use first, which makes a see-through theme's window solid; 0 brings the look back.
+        if let v = dict["stageStrip"] {
+            main.debugInStrip = v == "real" ? nil : v != "0"
+            if v == "solid" { main.shell.windowActive = false }
+            if v == "0" { main.shell.windowActive = true }
+            main.lookAtStage()
+            return true
+        }
+        // stageListed=<across>x<down>: the front window goes out of use, listed at those shares of its size with Stage Manager on,
+        // so WindowStageTrip decides whether that is the strip (#2887). stageListed=real: it is clicked there.
+        if let v = dict["stageListed"] {
+            let shares = v.split(separator: "x").compactMap { Double($0) }
+            DrawnWindowShadow.debugListedShare = shares.count == 2 ? CGSize(width: shares[0], height: shares[1]) : nil
+            main.shell.windowActive = shares.count != 2
+            main.lookAtStage()
+            return true
+        }
         // windowOutline=<label>: "window outline <label>: hugs=true|false left=… right=… top=… bottom=…", how far Mission
         // Control's outline reaches past the front window for the windows attached to it (WindowOutline, #1693).
         if let label = dict["windowOutline"], let w = main.window {
@@ -773,6 +815,17 @@ extension AppDelegate {
             let f = w.frame
             CraLog.note("drawn shadow fits \(label): \(main.drawnShadow?.fits == true) " + (main.drawnShadow?.readout ?? "drawn=none")
                         + String(format: " window=%.0f,%.0f,%.0fx%.0f", f.minX, f.minY, f.width, f.height))
+            return true
+        }
+        // drawnShadowSeen=<label>: "drawn shadow seen <label>: true|false space=… window=…", whether the window server lists the
+        // drawn shadow's window on the Space in front, over a page's own full screen too (#2810).
+        if let label = dict["drawnShadowSeen"], let w = main.window {
+            CraLog.note("drawn shadow seen \(label): " + (main.drawnShadow?.seenReadout ?? "false space=none") + " window=\(w.isOnActiveSpace)")
+            return true
+        }
+        // missionControlListed=0|1: 0 plays macOS 27.4, which lists Mission Control's own windows late on a slow swipe (#2810).
+        if let v = dict["missionControlListed"] {
+            DrawnWindowShadow.missionControlListed = v == "0" ? { false } : MainWindowController.missionControlShowing
             return true
         }
         // drawnShadowMenuBar=<label>: "drawn shadow menu bar <label>: clear=true|false top=… menuBar=…", whether the drawn
@@ -827,10 +880,18 @@ extension AppDelegate {
         // pipAttachThrows=<n>: the next n PiP overlays throw while AppKit orders them in (crash-pip-attach-exception).
         if let count = dict["pipAttachThrows"].flatMap(Int.init) { PictureInPictureChrome.shared.debugAttachThrows(count); return true }
         if let what = dict["pipPoke"] { PictureInPictureChrome.shared.debugPoke(what); return true }
-        if let edge = dict["pipDrop"] { PictureInPictureChrome.shared.debugDrop(edge); return true }
+        if let edge = dict["pipDrop"] { PictureInPictureChrome.shared.debugDrop(edge) }
+        if let size = dict["pipSnap"] { PictureInPictureChrome.shared.debugSnap(size) }
+        if dict["pipDrop"] != nil || dict["pipSnap"] != nil { return true }
         if let share = dict["pipSize"].flatMap(Double.init) { PictureInPictureChrome.shared.debugSize(CGFloat(share)); return true }
         if let corner = dict["pipPinchCorner"].flatMap(PictureInPictureThrow.Corner.init(rawValue:)) {
             PictureInPictureChrome.shared.debugPinchCorner(corner); return true
+        }
+        // pipResize=<label>&edge=<edge>&by=<dx>,<dy>;…: an edge or corner dragged (PictureInPictureCursorReadouts.resize).
+        if let label = dict["pipResize"] {
+            let steps = (dict["by"] ?? "").split(separator: ";").map { $0.split(separator: ",").compactMap { Double($0) } }.filter { $0.count == 2 }
+            PictureInPictureCursorReadouts.resize(label, edge: dict["edge"] ?? "", by: steps.map { CGPoint(x: $0[0], y: $0[1]) })
+            return true
         }
         if let steps = dict["pipPinch"] { PictureInPictureChrome.shared.debugPinch(steps.split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }); return true }
         // peekBounce=<label>: the next Peek logs how far past its place its card goes as it opens, and where it rests (#2363).

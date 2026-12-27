@@ -58,6 +58,7 @@ public enum SidebarHeaderLayout {
     /// How far Arc's title-row hover boxes sit above the traffic lights' centre, in points, with the glyph dropped back by the
     /// same amount so it stays on the lights (#876). From @giladgd's pixel-aligned captures (#942, 1 px = 1 pt): the
     /// lights fill y 18..31, every box in Developer Mode's row (toggle, ← → ⌄) y 8..39, its glyph y 18..31 (#1730).
+    /// The standard row's toggle and ← → ↻ stand the same (AX: all four at y 7, the lights at y 16..32, #2893).
     public static let titleRowBoxRaise: Double = 1
 
     /// The sidebar toggle's 32 pt box in a window, from the window's edge: its 18 pt glyph is then at 84–102 pt, where

@@ -12,9 +12,11 @@ Open **Settings → Plugins → Add Plugin…** and select a ZIP archive contain
 to another. After you accept, the
 package is copied into `LiveFolderPlugins` under Cra’s data directory. It appears in Live Folders
 without rebuilding the application. **Reload Plugins** reloads edited packages; errors appear below the plugin list.
-Each plugin can be enabled or disabled in this pane. Duplicate IDs are rejected; bundled packages take precedence.
+Each plugin can be enabled or disabled in this pane. When two packages with the same `id` are present as plugins load, only one is loaded and the other is rejected; bundled packages take precedence.
 Use **Remove…** to move a user package to the Trash. Built-in packages can be disabled but not removed.
 Existing folders and tabs remain.
+
+Adding a ZIP whose `id` matches an installed plugin and whose `version` is newer replaces that plugin. Its folders, settings and enabled state stay. If the new version lists more sites, the dialog names only the added ones and asks again. Added sites also apply to the plugin’s existing folders, and sites the new version no longer lists are dropped from them. If an update fails or is interrupted before it is complete, Cra restores the previous plugin and its folders’ site access before loading the plugin after the next launch. Cra doesn’t replace a plugin with the same version, an older one, one whose version it can’t compare or a version that asks for a different setup value, and it doesn’t replace a built-in plugin; the pane says why instead. To use such a ZIP in place of a plugin you added, remove that plugin first. Built-in plugins can’t be removed.
 
 ZIP archives are limited to 10 MiB compressed,
 20 MiB expanded, 4 MiB per entry and 100 entries. Encrypted archives, links, duplicate paths
@@ -70,9 +72,10 @@ immediately without waiting for the 120 s retention window.
 ## Documents
 
 Add **Live Folders → Documents** (or **New Documents Live Folder** in the command bar) and sign in to Google in
-the same Space's Profile (#1918). The folder lists the Google Docs, Sheets and Slides you opened lately, the
-newest first, at most 25. Each row shows its title and its kind, and opens in Google's editor. **Google Docs**,
-**Google Sheets** and **Google Slides** can each be switched off in the folder menu.
+the same Space's Profile (#1918). The folder lists the Google Docs, Sheets and Slides you opened in the last 30 days,
+the newest first, at most 25; one you haven't opened for longer leaves by itself. The folder menu's **Item Limit** and
+**Time Range** are RSS's, and count Google's files and Notion's pages together. Each row shows its title and its kind,
+and opens in Google's editor. **Google Docs**, **Google Sheets** and **Google Slides** can each be switched off there too.
 
 There is no token and no Google API key: like Dia's Drive app, the plugin reads Drive's own Recent page
 (`https://drive.google.com/drive/recent`, one GET) with the Profile's session. That page carries its first 50

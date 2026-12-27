@@ -330,6 +330,8 @@ extension AppDelegate {
         // updaterRelaunch=<button>: Install and Relaunch clicked in the updater window and <button> of its
         // question clicked, see SoftwareUpdater.debugRelaunchClick (X, 17 Nov 2026).
         if let button = dict["updaterRelaunch"] { SoftwareUpdater.shared.debugRelaunchClick(answer: button); return true }
+        // updaterPlace=<label>&step=…: where the updater window opens and stays, see SoftwareUpdater.debugPlace (#2749).
+        if let label = dict["updaterPlace"] { SoftwareUpdater.shared.debugPlace(dict["step"] ?? "read", label: label); return true }
         // updaterOffer=<label>&phase=offer|checking: the updater window's size in that state (#1890).
         if let label = dict["updaterOffer"] {
             SoftwareUpdater.shared.debugUpdaterWindow(label: label, offer: dict["phase"] != "checking"); return true
@@ -341,6 +343,7 @@ extension AppDelegate {
             CraLog.note("download guards \(label): quit=\(quit) autoUpdate=\(autoUpdateBlocker() ?? "none") installAndRelaunch=\(relaunch)")
             return true
         }
+        if let label = dict["restartHold"] { SoftwareUpdater.shared.debugRestartHold(label); return true }
         // quitPrompt=<label>: what each way of quitting asks first, and the setting (#1999). ⌘Q and Cra ▸ Quit ask
         // "Quit Cra?" while Warn before quitting is on; a quit Apple Event and the menu bar item's Quit don't.
         if let label = dict["quitPrompt"] {
@@ -701,14 +704,16 @@ extension AppDelegate {
         // card ("state" only logs), then its cards: "Cra nowPlaying[<label>] <host> playing=… prev=… next=… video=… pip=…".
         if let op = dict["nowPlaying"], let np = main.browsers.nowPlaying {
             let label = dict["label"].map { "[\($0)]" } ?? ""
+            let slack: CGFloat = store.settings.nowPlayingStyle == .island ? 8 : 0  // playerTitleInk
             // mic and camera: the call card's buttons (#1054).
             let actions: [String: NowPlaying.Action] = ["toggle": .togglePlayback, "next": .next, "previous": .previous,
                                                        "pip": .pictureInPicture, "dismiss": .dismiss, "mic": .call(.microphone),
                                                        "camera": .call(.camera)]
             if let action = actions[op], let id = np.entries.last?.id { main.browsers.performNowPlaying(id, action) }
-            // open and fold: the stack as a hover opens and folds it.
-            if op == "open" || op == "fold" {
-                (main.shell.sidebarHost as? SidebarView)?.debugSetPlayerOpen(op == "open")
+            // open and fold: the stack as a hover opens and folds it. volume: the front card's volume button (#2878).
+            if op == "open" || op == "fold" || op == "volume" {
+                let sidebar = main.shell.sidebarHost as? SidebarView
+                if op == "volume" { sidebar?.debugPressPlayerVolume() } else { sidebar?.debugSetPlayerOpen(op == "open") }
                 // sample=<seconds>: the title rows again that long after, partway through: "… title alpha=… drop=… at=<ms>ms".
                 // A second command can't: the command file is read every 0.15 s, so both can run before a frame (#1818).
                 if let s = dict["sample"].flatMap(Double.init) {
@@ -724,8 +729,9 @@ extension AppDelegate {
                         for t in sidebar?.debugPlayerTitles ?? [] {
                             NSLog("Cra nowPlaying%@ title %@ at=%dms", label, t, ms)
                         }
+                        if let c = sidebar?.debugPlayerContents { NSLog("Cra nowPlaying%@ %@ at=%dms", label, c, ms) }
                         if let picture, let window {
-                            for line in Self.playerTitleInk(texts, picture: picture, window: window) {
+                            for line in Self.playerTitleInk(texts, picture: picture, window: window, slack: slack) {
                                 NSLog("Cra nowPlaying%@ title %@ at=%dms", label, line, ms)
                             }
                         }
@@ -797,7 +803,7 @@ extension AppDelegate {
             // for state: an open or a fold waits for the picture, and sample= reads its own.
             if op == "state", let sidebar = main.shell.sidebarHost as? SidebarView, let picture = WindowPicture.image(main.window),
                let window = main.window {
-                for line in Self.playerTitleInk(sidebar.debugPlayerTitleTexts, picture: picture, window: window) {
+                for line in Self.playerTitleInk(sidebar.debugPlayerTitleTexts, picture: picture, window: window, slack: 0) {
                     NSLog("Cra nowPlaying%@ title %@", label, line)
                 }
             }
@@ -832,6 +838,12 @@ extension AppDelegate {
         // pasteboard=<label>: "pasteboard <label>: <text>", what the CRA_TEST_PASTEBOARD board holds (#1758).
         if let label = dict["pasteboard"], ProcessInfo.processInfo.environment["CRA_TEST_PASTEBOARD"] != nil {
             CraLog.note("pasteboard \(label): \(Self.pasteboard.string(forType: .string) ?? "nothing")")
+            return true
+        }
+        // pasteboardURL=<label>: "pasteboard url <label>: <url>|none", what an app that takes only links would paste.
+        if let label = dict["pasteboardURL"], ProcessInfo.processInfo.environment["CRA_TEST_PASTEBOARD"] != nil {
+            let url = (Self.pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first
+            CraLog.note("pasteboard url \(label): \(url?.absoluteString ?? "none")")
             return true
         }
         // pasteboardImage=<label>: "pasteboard image <label>: <w>x<h>" for an image on the CRA_TEST_PASTEBOARD board,
@@ -1668,6 +1680,12 @@ extension AppDelegate {
                         "recording=\(ShortcutRecorder.current?.recording?.action ?? "-") drawn=\(ShortcutsDetailProbe.chips["captureFullPage"] ?? "-") marked=\(marked.isEmpty ? "-" : marked.joined(separator: ","))")
             return true
         }
+        // shortcutNames=<label>: Settings ▸ Shortcuts' list width, whether any command's name was drawn, and those cut off (#2871).
+        if let label = dict["shortcutNames"] {
+            let cut = ShortcutsDetailProbe.cutNames
+            CraLog.note("shortcut names \(label): list=\(Int(ShortcutsDetailProbe.list)) drawn=\(ShortcutsDetailProbe.names.isEmpty ? "none" : "some") cut=\(cut.isEmpty ? "-" : cut.joined(separator: ","))")
+            return true
+        }
         // shortcutRings=<label>: how many rings have left the chip that records now, 0 with none recording (#2156).
         if let label = dict["shortcutRings"] {
             CraLog.note("shortcut rings \(label): \(ShortcutsDetailProbe.rings)")
@@ -1821,9 +1839,13 @@ extension AppDelegate {
 
     /// The player cards' titles as the window server shows them (#1818): "ink=<0…1> alpha=<row> lit=<ink per alpha>",
     /// lit "-" while the row is under half lit or too little of it shows to tell. A title drawn reads 0.4 to 0.9 (the
-    /// picture can be a frame ahead of the opacity read, which a 70 ms fade outruns); one that isn't drawn reads 0.
-    static func playerTitleInk(_ texts: [(rect: CGRect, alpha: Double)], picture: CGImage, window: NSWindow) -> [String] {
-        zip(texts, WindowPicture.ink(in: texts.map(\.rect), of: picture, window: window)).map { text, ink in
+    /// picture can be a frame ahead of the opacity read, which a 70 ms fade outruns); one that isn't drawn reads 0. The
+    /// artwork player's rides far enough that a picture a frame or two ahead has it up to 4 pt on: it is looked for
+    /// `slack` points either way, short of the line under it (8, and one not drawn reads under 0.2, #2878).
+    static func playerTitleInk(_ texts: [(rect: CGRect, alpha: Double)], picture: CGImage, window: NSWindow, slack: CGFloat) -> [String] {
+        texts.map { text in
+            let near = stride(from: -slack, through: slack, by: 1).map { text.rect.offsetBy(dx: 0, dy: $0) }
+            let ink = WindowPicture.ink(in: near, of: picture, window: window).max() ?? 0
             let lit = text.alpha >= 0.5 && text.rect.height >= 4 ? String(format: "%.2f", ink / text.alpha) : "-"
             return String(format: "ink=%.2f alpha=%.2f lit=%@", ink, text.alpha, lit)
         }

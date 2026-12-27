@@ -48,6 +48,26 @@ enum TabIconPicker {
         shown = popover
     }
 
+    /// Change Icon… on a split (#600), under its row's icon or its favorite tile: Arc's Emoji | Icon picker.
+    static func showSplit(_ id: UUID, store: SidebarStore, anchor: NSView, rect: NSRect) {
+        guard let split = store.item(id)?.split, let content = anchor.window?.contentView else { return }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        let set: (SpaceIcon) -> Void = { [weak popover] icon in
+            store.setSplitIcon(id, icon)
+            popover?.performClose(nil)
+        }
+        let picker = SpaceIconPicker(current: split.emoji ?? "", currentSymbol: split.symbol, showsImage: false,
+                                     onPick: { set(.emoji($0)) }, onPickSymbol: { set(.symbol($0)) }, onRemove: { set(.none) })
+        let host = NSHostingController(rootView: picker)
+        host.sizingOptions = []
+        host.preferredContentSize = picker.size
+        popover.contentViewController = host
+        popover.contentSize = host.preferredContentSize
+        popover.show(relativeTo: anchor.convert(rect, to: content), of: content, preferredEdge: content.isFlipped ? .maxY : .minY)
+        shown = popover
+    }
+
     /// A pick: the tab's custom icon, or the group's, the one it had before thrown away.
     static func apply(_ icon: SpaceIcon, to id: UUID, store: SidebarStore, favicons: FaviconCache) {
         guard let item = store.item(id) else { return }
@@ -112,8 +132,9 @@ extension FaviconCache {
                 return true
             }
         case .symbol(let name):
+            // A one-colour palette paints the play triangle and the TV alike.
             image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 96, weight: .medium).applying(.init(paletteColors: [.black])))
+                .withSymbolConfiguration(.init(pointSize: 96, weight: .medium).applying(.preferringMonochrome()))
         case .image(let data):
             image = NSImage(data: data)
         case .none:

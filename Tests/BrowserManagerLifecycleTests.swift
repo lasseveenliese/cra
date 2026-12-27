@@ -418,6 +418,7 @@ enum BrowserManagerLifecycleTests {
                && observer.fullscreenChanges.isEmpty,
                "a tab closed or moved away closes its video's Space, and the browser window is left as it was")
         page.close()
+        closingVideoInItsOwnSpaceCase()
 
         // Off, as in Arc: the browser window takes the page full screen.
         store.settings.fullscreenVideosOwnSpace = false
@@ -431,11 +432,53 @@ enum BrowserManagerLifecycleTests {
         manager.closeAll()
     }
 
+    /// ⌘W on the tab of a video in its own Space: the page is asked first (#944), and Chrome takes it out of its full
+    /// screen on the way out. It came back into its tab for a moment before the tab went; now its Space closes with it.
+    /// "Leave site?" and Cancel still bring it home. The scenario half is fullscreen-video-own-space.
+    @MainActor
+    private static func closingVideoInItsOwnSpaceCase() {
+        for (name, asks) in [("a page that lets go", false), ("a page that asks", true)] {
+            let store = SidebarStore()
+            let manager = BrowserManager(store: store, favicons: FaviconCache(), container: NSView())
+            let observer = Observer()
+            manager.delegate = observer
+            store.settings.fullscreenVideosOwnSpace = true
+            let id = store.createTab(url: "https://example.test/video").id
+            manager.show(id, focus: false)
+            let page = manager.runtime(for: id)!.browser
+            manager.browser(page, didChangeFullscreen: true)
+            var outcome: PageCloseAsk.Outcome?
+            _ = manager.askBeforeClosing(id) { outcome = $0 }
+            manager.browser(page, didChangeFullscreen: false)
+            expect(observer.videoSpaces.map(\.opens) == [true], "\(name): out of full screen while it closes, it isn't brought into its tab")
+            if asks {
+                page.devToolsEventHandler?("Page.javascriptDialogOpening", #"{"type":"beforeunload"}"#)
+                expect(observer.videoSpaces.map(\.opens) == [true, false] && observer.videoSpaces.last?.pageStays == true,
+                       "\(name): it comes back into its tab under \"Leave site?\"")
+                page.devToolsEventHandler?("Page.javascriptDialogClosed", #"{"result":false}"#)
+                expect(outcome == .stayed && observer.videoSpaces.count == 2, "\(name): Cancel keeps it there, brought home once")
+                manager.browser(page, didChangeFullscreen: true)
+                manager.browser(page, didChangeFullscreen: false)
+                expect(observer.videoSpaces.last?.pageStays == true && observer.videoSpaces.count == 4,
+                       "\(name): kept, its next full screen comes home as ever")
+            } else {
+                page.finishClose()
+                expect(outcome == .closed && observer.videoSpaces.map(\.opens) == [true, false]
+                       && observer.videoSpaces.last?.pageStays == false, "\(name): its Space closes with its tab")
+                expect(page.exitFullscreenRequests == 0, "\(name): a page already out isn't asked out of full screen again")
+            }
+            expect(observer.fullscreenChanges.isEmpty, "\(name): the browser window is left as it was")
+            manager.closeAll()
+        }
+    }
+
     @MainActor
     static func main() async {
         reuseExistingTabsCase()
         commandPeriodFromPageCase()
         mainDocumentLoadingCase()
+        historyVisitCase()
+        await quitHistoryCase()
         fullscreenVideoOwnSpaceCase()
         downloadSourceAdoptionCase()
         downloadOpenedByAddressCase()
@@ -570,6 +613,7 @@ enum BrowserManagerLifecycleTests {
         recentTabsCase()
         recentTabsOverAllWindowsCase()
         sleptPagesBudgetCase()
+        sleptPagesCaptureReadsCase()
         timerAsksSixteenCase()
         freezingVoteCase()
         await freezingErrorCase()
@@ -588,6 +632,7 @@ enum BrowserManagerLifecycleTests {
         await discardedPageLoadCase()
         await discardedPageColoursCase()
         await sleepCountsCase()
+        await updateRestartAsksCase()
         shortTimerCase()
         recentlyAudibleCase()
         soundStartsCase()
@@ -603,6 +648,7 @@ enum BrowserManagerLifecycleTests {
         devToolsPickerKeysCase()
         extensionTabActivationCase()
         await translationCase()
+        await translationMenuCase()
         await beforeUnloadCase()
         nowPlayingCase()
         await visibleVideoPlaybackCase()
@@ -629,6 +675,7 @@ enum BrowserManagerLifecycleTests {
         await userPictureInPictureStaysOnReturnCase()
         pictureInPictureMinimizeCase()
         pictureInPictureMinimizeSilentCase()
+        lockedSpacePagesCase()
         pictureInPictureBackToTabSpaceCase()
         await agentCallFocusCase()
         agentFocusAcrossWindowsCase()
@@ -2591,6 +2638,83 @@ enum BrowserManagerLifecycleTests {
         manager.closeAll()
     }
 
+    /// Quit waits for fresh input in each pane independently. An unresponsive page cannot hold the window open.
+    @MainActor
+    private static func quitHistoryCase() async {
+        let clock = ManualScheduler()
+        let store = SidebarStore()
+        let manager = BrowserManager(store: store, favicons: FaviconCache(), container: NSView(), clock: clock)
+        func tab(_ name: String, incognito: Bool = false) -> TabRuntime {
+            let id = store.createTab(url: "https://example.test/\(name)").id
+            if incognito { store.incognitoItems.insert(id) }
+            return manager.ensureRuntime(for: id)!
+        }
+        let idle = tab("idle"), edited = tab("edited"), silent = tab("silent"), late = tab("late")
+        let secret = tab("private", incognito: true), background = tab("background"), justHidden = tab("leaving")
+        let panes = [idle, edited, silent, late]
+        let pages = (panes + [secret, background, justHidden]).map(\.browser)
+        manager.show(background.tabID, focus: false)
+        manager.show(justHidden.tabID, focus: false)
+        clock.advance(by: 2)
+        manager.show((panes + [secret]).map(\.tabID), focused: idle.tabID, focus: false)
+        for page in pages { page.replies.removeAll() }
+
+        var saves = 0
+        manager.saveAllHistory { saves += 1 }
+        expect(secret.browser.replies.isEmpty, "an incognito pane is neither probed nor saved")
+        expect(background.browser.hasPending("Cra.getHistory") && !background.browser.hasPending(isolatedProbe), "a background page saves without running script")
+        expect(justHidden.browser.hasPending(isolatedProbe), "a pane just switched away from can still have a pending edit")
+        justHidden.browser.reply(to: isolatedProbe, with: #"{"result":{"type":"string","value":"150"}}"#)
+        expect(panes.allSatisfy { $0.browser.hasPending(isolatedProbe) && !$0.browser.hasPending("Cra.getHistory") },
+               "each visible pane gets to report how recently it was edited before its history is read")
+        idle.browser.reply(to: isolatedProbe, with: idleReply)
+        edited.browser.reply(to: isolatedProbe, with: #"{"result":{"type":"string","value":"500"}}"#)
+        await drainMainQueue()
+        expect(idle.browser.hasPending("Cra.getHistory"), "a page without edits saves immediately")
+        clock.advance(by: 0.4)
+        expect(!edited.browser.hasPending("Cra.getHistory") && !justHidden.browser.hasPending("Cra.getHistory"),
+               "a recent edit still has time to reach the browser, even when the pane just left the screen")
+        clock.advance(by: 0.3)
+        expect(edited.browser.hasPending("Cra.getHistory"), "the page waits only for the rest of the sync interval")
+
+        late.browser.reply(to: isolatedProbe, with: #"{"result":{"type":"string","value":"10"}}"#)
+        await drainMainQueue()
+        clock.advance(by: 0.6)
+        expect(silent.browser.hasPending("Cra.getHistory"), "a silent renderer falls back to the browser's history")
+        expect(late.browser.hasPending("Cra.getHistory"), "a slow reply cannot push the read past the original deadline")
+        for page in pages where !page.isIncognito { page.reply(to: "Cra.getHistory", with: nil) }
+        silent.browser.reply(to: isolatedProbe, with: idleReply)
+        await drainMainQueue()
+        clock.advance(by: 1)
+        expect(saves == 1 && pages.allSatisfy { !$0.hasPending("Cra.getHistory") }, "late replies never save or complete twice")
+        manager.closeAll()
+    }
+
+    // promise: #2928
+    /// A tab's page that sent it on, or that answered with an error, leaves no visit; the page it went to does.
+    @MainActor
+    private static func historyVisitCase() {
+        let store = SidebarStore()
+        let manager = BrowserManager(store: store, favicons: FaviconCache(), container: NSView())
+        let hop = "https://wrapper.test/url?q=article", article = "https://example.test/article-2928"
+        let browser = manager.ensureRuntime(for: store.createTab(url: hop).id)!.browser
+        manager.browser(browser, didFinishLoadingURL: hop, title: "", statusCode: 200)
+        expect(store.visits == [hop], "set up: the wrapper's load ended before it sent the tab on")
+        manager.browser(browser, pageSentOnFromURL: hop)
+        expect(store.visits.isEmpty, "a page that sent the tab on is no visit")
+        manager.browser(browser, didFinishLoadingURL: article, title: "Article", statusCode: 200)
+        expect(store.visits == [article], "the page it went to is")
+        manager.browser(browser, pageSentOnFromURL: hop)
+        expect(store.visits == [article], "one sent on before its load ended takes no other page's visit")
+        manager.browser(browser, didFinishLoadingURL: article, title: "Not found", statusCode: 404)
+        expect(store.visits == [article], "an error adds none to a page visited before")
+        manager.browser(browser, pageSentOnFromURL: article)
+        expect(store.visits == [article], "and an error page sent on takes back no earlier visit")
+        manager.browser(browser, didFinishLoadingURL: hop, title: "Error", statusCode: 503)
+        expect(store.visits == [article], "an address that only answered with an error isn't one")
+        manager.closeAll()
+    }
+
     // promise: #1155
     @MainActor
     private static func mainDocumentLoadingCase() {
@@ -3173,6 +3297,28 @@ enum BrowserManagerLifecycleTests {
                "the latest slept pages, the page not slept and the page on screen keep their pages")
         let again = manager.ensureRuntime(for: ids[0])
         expect(again != nil && again !== runtimes[0] && again?.discarded == false, "a closed page's tab gets a new page when shown")
+        manager.closeAll()
+    }
+
+    @MainActor
+    private static func sleptPagesCaptureReadsCase() {
+        let store = SidebarStore()
+        let manager = BrowserManager(store: store, favicons: FaviconCache(), container: NSView())
+        let pages = (0..<4).map { manager.ensureRuntime(for: store.createTab(url: "https://example.test/idle\($0)").id)! }
+        for rt in pages.prefix(2) {
+            rt.hiddenAt = .distantPast
+            rt.discarded = true
+        }
+        func reads() -> [Int] { pages.map { $0.browser.mediaCaptureReads } }
+        let before = reads()
+        expect(manager.closeSleptPages(budget: 2) == 0 && reads() == before,
+               "two slept pages fit the budget even with two live pages in the same window")
+        pages[2].hiddenAt = .distantPast
+        pages[2].discarded = true
+        pages[0].browser.isCapturingMedia = true
+        expect(manager.closeSleptPages(budget: 2) == 0 && reads()[0] > before[0],
+               "past the budget a recording page still stays")
+        expect(reads()[3] == before[3], "the budget pass skips the live page's capture state")
         manager.closeAll()
     }
 
@@ -4281,6 +4427,34 @@ enum BrowserManagerLifecycleTests {
         manager.closeAll()
     }
 
+    /// The page menu's translate row on a translated page reads "Use Original" and goes back (#2895). The press does what
+    /// the row said when the menu opened, and translates where nobody asked for a title (an older engine).
+    // promise: #2895
+    @MainActor
+    private static func translationMenuCase() async {
+        let store = SidebarStore()
+        let manager = BrowserManager(store: store, favicons: FaviconCache(), container: NSView())
+        let observer = Observer()
+        manager.delegate = observer
+        let id = store.createTab(url: "https://lenta.test/menu").id
+        manager.show(id, focus: false)
+        let rt = manager.runtime(for: id)!
+        let original = #"{"url":"https://lenta.test/menu","source":"ru","current":"ru","target":"en","available":true}"#
+        let translated = #"{"url":"https://lenta.test/menu","source":"ru","current":"en","target":"en","available":true,"translated":true}"#
+        expect(manager.browserPageTranslationMenuTitle(rt.browser) == nil, "a page with no translate state keeps Chromium's row")
+        manager.browser(rt.browser, didChangeTranslateState: original)
+        expect(manager.browserPageTranslationMenuTitle(rt.browser) == nil, "a page in its own language keeps Translate to <language>")
+        manager.browser(rt.browser, didChangeTranslateState: translated)
+        expect(manager.browserPageTranslationMenuTitle(rt.browser) == "Use Original", "a translated page's row reads Use Original")
+        manager.browserRequestsPageTranslation(rt.browser)
+        rt.browser.reply(to: "Cra.revertTranslation", with: original)
+        await drainMainQueue()
+        expect(rt.translation?.translated == false && observer.translationToasts == ["Translated back to Russian"],
+               "Use Original goes back to the page's language, with Arc's toast")
+        expect(manager.browserPageTranslationMenuTitle(rt.browser) == nil, "the row is Chromium's again after going back")
+        manager.closeAll()
+    }
+
     /// Developer Tools' own shortcut typed in undocked DevTools closes them (#2414): their window is known as DevTools'.
     // promise: #2414
     @MainActor
@@ -4400,6 +4574,36 @@ enum BrowserManagerLifecycleTests {
         runtime.browser.reply(to: "Runtime.evaluate", with: #"{"result":{"type":"string","value":"beforeunload"}}"#)
         await drainMainQueue()
         expect(manager.runtime(for: id) != nil, "a page with its own onbeforeunload stays awake")
+        manager.closeAll()
+    }
+
+    // promise: #2909
+    /// An automatic update's restart asks each live page whether it wants to stay; one that never answers can't hold it.
+    @MainActor
+    private static func updateRestartAsksCase() async {
+        let clock = ManualScheduler()
+        let store = SidebarStore()
+        let manager = BrowserManager(store: store, favicons: FaviconCache(), container: NSView(), clock: clock)
+        let page = manager.ensureRuntime(for: store.createTab(url: "https://example.test/transfer").id)!
+        let asleep = manager.ensureRuntime(for: store.createTab(url: "https://example.test/asleep").id)!
+        asleep.discarded = true
+        expect(manager.pagesToAskBeforeRestart.map(\.tabID) == [page.tabID], "a discarded page isn't asked")
+        var answers: [Bool] = []
+        func ask() { BrowserManager.wantsToStay(page, clock: clock) { answers.append($0) } }
+        ask()
+        page.browser.reply(to: "Runtime.evaluate", with: #"{"result":{"type":"string","value":"stay"}}"#)
+        await drainMainQueue()
+        expect(answers == [true], "a page with a transfer of its own holds the restart")
+        ask()
+        page.browser.reply(to: "Runtime.evaluate", with: #"{"result":{"type":"string","value":""}}"#)
+        await drainMainQueue()
+        expect(answers == [true, false], "a page that lets go doesn't")
+        ask()
+        clock.advance(by: UpdateRestartHold.answerTimeout)
+        expect(answers == [true, false, false], "a hung page doesn't hold it for good")
+        page.browser.reply(to: "Runtime.evaluate", with: #"{"result":{"type":"string","value":"stay"}}"#)
+        await drainMainQueue()
+        expect(answers.count == 3, "its late answer is not a second one")
         manager.closeAll()
     }
 
@@ -5895,6 +6099,56 @@ enum BrowserManagerLifecycleTests {
         manager.browser(ra.browser, didChangePictureInPicture: false)
         expect(np.shown.map(\.id) == [a], "a minimized video without a card gets one in the sidebar player")
         expect(np.shown.first?.hasVideo == true, "its card has the Picture in Picture button to bring it back")
+        manager.closeAll()
+    }
+
+    // promise: #929
+    /// A locked space's tab (Discussion #929): nobody puts its page on screen, its video leaves Picture in Picture and can't
+    /// go back in, its player card is hidden, and its page's Save password? is answered Not Now instead of shown.
+    @MainActor
+    private static func lockedSpacePagesCase() {
+        let store = SidebarStore()
+        let manager = BrowserManager(store: store, favicons: FaviconCache(), container: NSView())
+        let np = NowPlaying()
+        manager.nowPlaying = np
+        let secret = store.createTab(url: "https://example.test/secret").id
+        let other = store.createTab(url: "https://example.test/other").id
+        let rs = manager.ensureRuntime(for: secret)!
+        rs.browser.isInPictureInPicture = true
+        manager.browser(rs.browser, didChangePictureInPicture: true)
+        np.entries = [.init(id: secret, playing: true, hasVideo: true)]
+        store.lockedItems = [secret]
+        np.locked = [secret]
+        manager.quietForLock(secret)
+        expect(!rs.browser.isInPictureInPicture, "its video leaves Picture in Picture as the space locks")
+        expect(np.shown.isEmpty, "its player card is hidden")
+        expect(rs.browser.audioMuted, "and the page is muted, which takes its title out of macOS's media controls")
+        manager.show(secret, focus: true)
+        expect(manager.visibleTabIDs.isEmpty, "a page of a locked space isn't put on screen")
+        manager.show([secret, other], focused: secret, focus: false)
+        expect(manager.visibleTabIDs == [other], "nor beside one that may show")
+        rs.browser.isInPictureInPicture = true
+        manager.browser(rs.browser, didChangePictureInPicture: true)
+        expect(!rs.browser.isInPictureInPicture, "a Picture in Picture asked for before the lock closes as it opens")
+        rs.browser.setAudioMuted(false)
+        rs.browser.isCapturingMedia = true
+        manager.quietForLock(secret)
+        expect(!rs.browser.audioMuted, "a call goes on while its space is locked")
+        rs.browser.isCapturingMedia = false
+        manager.browser(rs.browser, didChangeMediaCapture: false)
+        expect(rs.browser.audioMuted, "and its page goes quiet once the call ends")
+        manager.endLockQuiet()
+        expect(rs.browser.audioMuted, "another space opening leaves it quiet")
+        store.lockedItems = []
+        np.locked = []
+        manager.endLockQuiet()
+        expect(!rs.browser.audioMuted, "unlocked, it has its sound back")
+        store.setMuted(secret, true)
+        manager.quietForLock(secret)
+        manager.endLockQuiet()
+        expect(rs.browser.audioMuted, "unless the tab was muted by hand")
+        manager.show(secret, focus: false)
+        expect(manager.visibleTabIDs == [secret], "unlocked, its page shows again")
         manager.closeAll()
     }
 

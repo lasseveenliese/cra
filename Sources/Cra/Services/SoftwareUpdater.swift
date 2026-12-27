@@ -80,6 +80,12 @@ final class SoftwareUpdater: NSObject {
 
     @ObservationIgnored private var inactiveSince: Date?
 
+    /// The open pages are being asked whether they want to stay (UpdateRestartHold), and when one last did.
+    @ObservationIgnored private var askingPages = false
+    @ObservationIgnored private var pageHeldAt: Date?
+    /// What the automatic restart last said it waits for.
+    @ObservationIgnored private var waitingFor: String?
+
     /// The last release Sparkle offered, so a staged copy of it can be found (showReady has no item).
     private(set) var offeredRelease: Release?
 
@@ -487,6 +493,21 @@ extension SoftwareUpdater {
         }
     }
 
+    /// `cra://debug?updaterPlace=<label>&step=checking|offer|show|close|drag|read`: the updater window's place, one step at
+    /// a time (#2749). The first two set what it shows, and the last two are the window's own (its `debugPlace`).
+    func debugPlace(_ step: String, label: String) {
+        switch step {
+        case "checking": phase = .checking
+        case "offer":
+            var release = Release(version: "9.9.9", build: "999999999999")
+            release.notesHTML = "<ul><li>One change</li></ul>"
+            phase = .found(release, downloaded: false)
+        case "show": showWindow()
+        case "close": window?.close()
+        default: window?.debugPlace(step, label: label)
+        }
+    }
+
     func debugRelaunchClick(answer: String) {
         let label = "updater relaunch \(answer)"
         phase = .readyToInstall
@@ -545,19 +566,61 @@ extension SoftwareUpdater {
         }
     }
 
-    private func considerAutoRestart() {
-        guard automaticallyUpdates, installNow != nil, let app else { return }
+    private var restartsByItselfNow: Bool {
+        guard automaticallyUpdates, installNow != nil else { return false }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         let background = inactiveSince.map { Date().timeIntervalSince($0) } ?? 0
         let q = quickRestart
-        guard (background >= q ?? 600 && idle >= q ?? 120) || idle >= q ?? 1800 else { return }
-        if let reason = app.autoUpdateBlocker() ?? (Self.holdsPowerAssertion ? "a page is playing media" : nil) {
-            NSLog("Cra: automatic update waits: %@", reason)
-            return
+        return (background >= q ?? 600 && idle >= q ?? 120) || idle >= q ?? 1800
+    }
+
+    private func considerAutoRestart() {
+        guard restartsByItselfNow, let app else { return }
+        if let reason = restartBlocker(app) { return noteWaiting(reason) }
+        guard !askingPages, UpdateRestartHold.asksPages(heldAt: pageHeldAt, now: app.composition.clock.now) else { return }
+        askPages(app) { [weak self] reason in
+            // The person may have come back, or a download started, while the pages answered.
+            guard let self, restartsByItselfNow else { return }
+            if let reason = reason ?? restartBlocker(app) { return noteWaiting(reason) }
+            NSLog("Cra: restarting to install the downloaded update")
+            CraLog.note("updater: nobody is here, restarting into \(readyRelease?.version ?? "the update")")
+            UserDefaults.standard.set(true, forKey: Keys.autoRelaunch)
+            installAndRelaunch()
         }
-        NSLog("Cra: restarting to install the downloaded update")
-        UserDefaults.standard.set(true, forKey: Keys.autoRelaunch)
-        installAndRelaunch()
+    }
+
+    /// Why the automatic restart waits, as far as Cra knows without asking the pages.
+    private func restartBlocker(_ app: AppDelegate, media: Bool = true) -> String? {
+        if let reason = app.autoUpdateBlocker() { return reason }
+        if media, Self.holdsPowerAssertion { return "a page is playing media" }
+        if UpdateRestartHold.downloadsSettling(lastEnded: DownloadHistory.shared.lastEnded, now: app.composition.clock.now) { return "a download just ended" }
+        return nil
+    }
+
+    private func askPages(_ app: AppDelegate, answer: @escaping @MainActor (String?) -> Void) {
+        askingPages = true
+        app.pageWantsToStay { [weak self] stays in
+            guard let self else { return }
+            askingPages = false
+            pageHeldAt = stays ? app.composition.clock.now : nil
+            answer(stays ? "a page has unsaved work" : nil)
+        }
+    }
+
+    /// Each reason once in cra.log, so a diagnostics report says why an update waited, not every minute.
+    private func noteWaiting(_ reason: String) {
+        NSLog("Cra: automatic update waits: %@", reason)
+        guard reason != waitingFor else { return }
+        waitingFor = reason
+        CraLog.note("updater: the automatic restart waits: \(reason)")
+    }
+
+    /// cra://debug?restartHold=<label>: what the automatic restart would wait for now, the pages asked too (#2909).
+    /// Without the media check: a scripted Cra keeps the Mac awake itself (HitchMonitor), which reads as media.
+    func debugRestartHold(_ label: String) {
+        guard let app = NSApp.delegate as? AppDelegate else { return }
+        if let reason = restartBlocker(app, media: false) { return CraLog.note("restart hold \(label): \(reason)") }
+        askPages(app) { CraLog.note("restart hold \(label): \($0 ?? "none")") }
     }
 
     /// Chromium holds a power assertion while a page plays audio or video and while a

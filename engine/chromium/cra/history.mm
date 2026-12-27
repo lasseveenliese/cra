@@ -55,10 +55,14 @@ class SearchTask : public history::HistoryDBTask {
     std::sort(rows.begin(), rows.end(), [](const history::URLRow& a, const history::URLRow& b) {
       return a.last_visit() > b.last_visit();
     });
-    if (rows.size() > max_count_) {
-      rows.resize(max_count_);
+    for (history::URLRow& row : rows) {
+      if (rows_.size() >= max_count_) {
+        break;
+      }
+      if (!SendsOn(db, row.id())) {
+        rows_.push_back(std::move(row));
+      }
     }
-    rows_ = std::move(rows);
     return true;
   }
 
@@ -77,6 +81,24 @@ class SearchTask : public history::HistoryDBTask {
   }
 
  private:
+  // Whether `url` mostly sent its visitor on (a link wrapper, a server's 301 or 302, a script's location.replace):
+  // Chromium keeps a row for every address of such a chain and marks the visit it ended on, the only one
+  // chrome://history lists. A script's hop whose page sends no referrer has two visits, one of them marked (AddPage can't
+  // tie them together), so half is enough. The latest visits say it, so a page visited thousands of times costs no more.
+  // A row with no visits left stays: nothing says it was a redirect.
+  static bool SendsOn(history::HistoryDatabase* db, history::URLID url) {
+    constexpr int kLatestVisits = 20;
+    history::VisitVector visits;
+    if (!db->GetMostRecentVisitsForURL(url, kLatestVisits, history::VisitQuery404sPolicy::kInclude404s, &visits) ||
+        visits.empty()) {
+      return false;
+    }
+    const auto passed = std::ranges::count_if(visits, [](const history::VisitRow& visit) {
+      return !(visit.transition & ui::PAGE_TRANSITION_CHAIN_END);
+    });
+    return passed * 2 >= static_cast<ptrdiff_t>(visits.size());
+  }
+
   const std::u16string text_;
   const size_t max_count_;
   const uint64_t search_;

@@ -135,6 +135,9 @@ enum LinkTabPlacement { typealias Slot = SidebarStore.LinkSlot }
     var standaloneWindows: Set<UUID> = []
     func isStandalone(space id: UUID?) -> Bool { id.map { standaloneSpaces.contains($0) || incognitoItems.contains($0) } ?? false }
     func isStandalone(window id: UUID?) -> Bool { id.map(standaloneWindows.contains) ?? false || isStandalone(space: focusedSpace) }
+    /// Tabs of a locked space (Discussion #929).
+    var lockedItems: Set<UUID> = []
+    func isLocked(item id: UUID) -> Bool { lockedItems.contains(id) }
     var pinnedItems: Set<UUID> = []
     var favoriteItems: Set<UUID> = []
     func isPinned(_ id: UUID) -> Bool { pinnedItems.contains(id) || favoriteItems.contains(id) }
@@ -241,6 +244,7 @@ enum LinkTabPlacement { typealias Slot = SidebarStore.LinkSlot }
     /// The URLs a finished load counted as visits, in order.
     var visits: [String] = []
     func recordVisit(url: String, title: String, profile: UUID?) { visits.append(url) }
+    func takeBackVisit(url: String) { visits.lastIndex(of: url).map { _ = visits.remove(at: $0) } }
     /// The titles a page set while it loaded or just after, by the visit they went to (HistoryTitle, PR #1029).
     var retitled: [(url: String, title: String)] = []
     func retitleVisit(url: String, title: String) { retitled.append((url, title)) }

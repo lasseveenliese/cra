@@ -355,6 +355,7 @@ public struct SidebarItem: Identifiable, Codable, Equatable {
         if let tab {
             if isEmptyTab { return L10n.tr("New Tab") }
             if let errorPageTitle, !errorPageTitle.isEmpty { return errorPageTitle }
+            if tab.isUntitledLiveItem { return L10n.tr("Untitled") }
             if !tab.savedTitle.isEmpty { return tab.savedTitle }
             if let host = URL(string: tab.url)?.host { return host }
             return tab.url
@@ -422,8 +423,8 @@ public struct Space: Identifiable, Codable, Equatable {
     /// A picture the user gave as the space's icon (PNG bytes, already scaled small), shown instead
     /// of `emoji` and `symbol` (then empty). Not in Arc.
     public var iconImage: Data? = nil
-    /// Drawn as a template, in the theme's ink as a symbol is (SpaceIconTint); nil draws `iconImage` in its
-    /// own colours. Kept beside the picture, so changing the picture (`icon`) clears it.
+    /// `iconImage` is of one colour, which the iPhone draws in its sheet's ink; the Mac sees that from the picture itself
+    /// (SpaceIconTint). Kept beside the picture, so changing the picture (`icon`) clears it.
     public var iconImageTinted: Bool? = nil
     /// The largest `iconImage` a sidebar.json may carry. The app stores a 96 px PNG, at most ~37 KB.
     public static let maxIconImageBytes = 256 * 1024
@@ -443,6 +444,9 @@ public struct Space: Identifiable, Codable, Equatable {
     /// Discussion #1749, not in Arc: the tab container new tabs in this space open in (SpaceContainerRule.newTab); nil opens
     /// them in none, as before. Only a space on Default uses it; missing from sidebar.json until one is picked.
     public var defaultContainerID: UUID? = nil
+    /// Discussion #929, not in Arc: the space has a lock (SpaceLock). false once its lock was removed, which sync must tell from
+    /// nil: never locked, or written by a Cra that doesn't know locks. Missing from sidebar.json while nil.
+    public var locked: Bool? = nil
 
     public init(id: UUID, title: String, emoji: String, theme: SpaceTheme, favoritesContainerID: UUID, pinnedContainerID: UUID,
                 todayContainerID: UUID, createdAt: Date, profileID: UUID? = nil, symbol: String? = nil, standaloneWindowID: UUID? = nil,
@@ -561,9 +565,9 @@ public struct ArchivedItem: Codable, Identifiable, Equatable {
     /// Its place in that folder, or right in Today or Pinned when it had no folder (⇧⌘T puts
     /// it back there; Arc 1.176.0 does so in Today). An older Cra wrote it for a folder only.
     public var sourceIndex: Int? = nil
-    /// The profile a Little Window's page was on (CommandBarProfileScope.key), which has no space to tell it (#1019):
-    /// the command bar suggests it on that profile only. nil for a tab closed in a space, and for a Little Window's
-    /// page archived before Cra kept it, which is suggested everywhere as before.
+    /// The profile its page was on (CommandBarProfileScope.key), for when no space can tell it: a Little Window's page
+    /// (#1019), or a tab whose space was deleted since (#2811). The command bar suggests it on that profile only. nil for
+    /// one archived before Cra kept it.
     public var sourceProfile: String? = nil
     /// A single Clear invocation. Undo restores its surviving entries together.
     public var clearBatchID: UUID? = nil
@@ -1857,6 +1861,7 @@ extension Space {
         homeBackground = (try? c.decodeIfPresent(HomeBackground.self, forKey: .homeBackground)) ?? nil
         homeSites = (try? c.decodeIfPresent(HomeSpaceSites.self, forKey: .homeSites)) ?? nil
         defaultContainerID = try? c.decodeIfPresent(UUID.self, forKey: .defaultContainerID)
+        locked = try? c.decodeIfPresent(Bool.self, forKey: .locked)
         // Edit Space… → Save in 0.1.31 and older wrote 🌱 beside a space's symbol, and the sidebar
         // drew both stacked (#205). The symbol was the space's icon, so the emoji beside it goes.
         if symbol?.isEmpty == false { emoji = "" }

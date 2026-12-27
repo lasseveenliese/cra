@@ -340,6 +340,30 @@ extension AppDelegate {
         if let label = dict["homePageScope"] { CraLog.note("home page scope \(label): \(main.homePage.debugScope)"); return true }
         if let p = dict["homePageScroll"], let points = Int32(p) { CraLog.note("home page scroll \(p): \(main.homePage.debugScroll(points))"); return true }
         if let text = dict["homePageType"] { main.homePage.onType?(text); return true }
+        // homePageRemove=<text>: a click on the ✕ of the page's row whose address holds <text>, through the app's event queue.
+        // &blink=1: the ✕ goes and comes back while the button is down, which ends a system button's press (#2812). &off=1:
+        // let go on the row beside the ✕. &row=1: a click on the row beside it. homePageLeft=<label>: how many visited pages
+        // the list holds, and whether the page is still shown.
+        if let label = dict["homePageLeft"] {
+            let n = main.commandBar.result.items.filter { if case .history = $0.kind { true } else { false } }.count
+            CraLog.note("home page left \(label): \(n) shown=\(main.homeShown ? 1 : 0)"); return true
+        }
+        if let text = dict["homePageRemove"] {
+            guard let mark = main.homePage.debugRemove(text), let window = mark.window else {
+                CraLog.note("home page remove \(text): no ✕"); return true
+            }
+            let center = mark.convert(NSPoint(x: mark.bounds.midX, y: mark.bounds.midY), to: nil)
+            let beside = NSPoint(x: center.x - 200, y: center.y), point = dict["row"] == "1" ? beside : center
+            CraLog.note("home page remove \(text): pressed")
+            TestGesture.button(.leftMouseDown, at: point, in: window)
+            if dict["blink"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { mark.isHidden = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { mark.isHidden = false }
+            }
+            let up = dict["off"] == "1" ? beside : point
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { TestGesture.button(.leftMouseUp, at: up, in: window) }
+            return true
+        }
         // newTabPaste=<text>: ⌘T, then <text> pasted where the keys are in the same turn, as a ⌘V pressed right after it is
         // handled when Cra is busy. Logs what had the keys and how long ⌘T took to come back.
         if let text = dict["newTabPaste"] {
@@ -570,7 +594,7 @@ extension AppDelegate {
         if let name = dict["clearProfileData"] {
             let profile = store.profiles.first { $0.name == name }
             guard profile != nil || name == "Default" else { CraLog.note("clear profile data: no \(name)"); return true }
-            openProfilePage(BrowsingDataClear.pageURL, profileID: profile?.id).showWindow(nil)
+            openProfilePage(BrowsingDataClear.pageURL, profileID: profile?.id)
             CraLog.note("clear profile data: \(name)")
             return true
         }
@@ -677,6 +701,9 @@ extension AppDelegate {
             CraLog.note("toast swipe \(way): \(main.toast.isShown ? "up" : "gone")")
             return true
         }
+        // onePasswordHint=<app> (#2817): 1Password's extension comes in, with its app on the Mac (1) or not (0), told=1 when
+        // Cra has said it before: "1Password hint shown" or "1Password hint: not shown".
+        if let app = dict["onePasswordHint"] { debugOnePasswordHint(app: app == "1", told: dict["told"] == "1"); return true }
         if let title = dict["toastPress"] { CraLog.note("toast press \(title): \(main.toast.debugPress(title) ? 1 : 0)"); return true }
         // toastShown=<label>: whether a toast is up in the front window (#543: a click leaves it up): "yes" or "no",
         // then, when up, a second line with its words ("yes '110%'", #856). Two lines, so both `yes$` and the words match.
@@ -839,7 +866,9 @@ extension AppDelegate {
                 let roots: [NSView] = dict["target"] == "focused" ? []
                     : dict["devtools"] == "1"
                     ? [EmbeddedDevTools.holder(of: devTools).flatMap { $0.superview != nil ? $0 : nil } ?? devTools?.contentView].compactMap { $0 }
-                    : [page.hostWindow?.contentView, page.containerView].compactMap { $0 }
+                    // A page in WebKit's own full-screen window left the tab's view for that one (#2809).
+                    : [(page as? WebKitBrowser)?.ownFullscreenWindow?.contentView, page.hostWindow?.contentView, page.containerView]
+                        .compactMap { $0 }
                 TestGesture.pageKey(String(k[0]), keyCode: code, modifiers: flags, in: roots, window: w, fromKeyboard: dict["source"] == "keyboard",
                                     throughApp: dict["app"] == "1", throughQueue: dict["queue"] == "1", label: dict["heard"],
                                     pressedAgo: dict["pressedAgo"].flatMap(Double.init) ?? 0)
@@ -890,6 +919,16 @@ extension AppDelegate {
             ?? NSRunningApplication.runningApplications(withBundleIdentifier: v).first {
             NSApp.yieldActivation(to: other)
             other.activate(from: .current, options: [])
+            return true
+        }
+        // stage=<label>: where Stage Manager has the browser window and the newest Little Window, in its strip or not, and
+        // whether that Little Window or a Picture in Picture window has the keyboard, its command bar is open and a video is out.
+        if let label = dict["stage"] {
+            let strip = StackedWindow.inStageManagersStrip(StackedWindow.onScreen())
+            func place(_ w: NSWindow?) -> String { w.map { !$0.isVisible ? "out" : strip.contains($0.windowNumber) ? "strip" : "stage" } ?? "-" }
+            CraLog.note("stage \(label): main=\(place(main.window)) little=\(place(littleWindows.last?.window)) "
+                + "littleKey=\(littleWindows.last?.window.map { w in NSApp.keyWindow === w || NSApp.keyWindow?.parent === w } == true ? 1 : 0) "
+                + "littleBar=\(littleWindows.last?.commandBar.isOpen == true ? 1 : 0) pipKey=\(PictureInPictureChrome.shared.hasKeys ? 1 : 0) pipUp=\(PictureInPictureChrome.shared.windowUp ? 1 : 0)")
             return true
         }
         // keyMismatch=1: Cra goes behind and forward again at once, which leaves AppKit's key window saying it isn't key;
@@ -1137,6 +1176,12 @@ extension AppDelegate {
             CraLog.note("spaces card \(label): \(card.look())")
             return true
         }
+        // spacesCardInk=<label>: "spaces card ink <label>: <space> name=light|dark tab=light|dark|none, …", Library ▸ Spaces'
+        // cards: the space's name and its first tab's as drawn.
+        if let label = dict["spacesCardInk"] {
+            CraLog.note("spaces card ink \(label): \(SpacesManagerView.debugInks(in: main.window) ?? "no cards")")
+            return true
+        }
         // spaceHeaderLook=<label>: "space header look <label>: name=<x> box= chevron= fill= more= field=", the shown
         // space's header as drawn (SpaceHeaderView.debugLook).
         // favoritesScale=<label> (#1919): "favorites scale <label>: tile=<height> icon=<side> name=<points>", the shown
@@ -1171,6 +1216,16 @@ extension AppDelegate {
             let tile = FavoritesGridView.debugTileCorner(ui: main.sidebarUI) ?? "tile=none"
             let pill = (ViewSnapshot.find("SidebarURLPill", in: main.window)?.layer?.cornerRadius).map { String(format: "pill=%.0f", $0) } ?? "pill=none"
             CraLog.note("corners \(label): \(row) \(tile) \(pill) " + String(format: "page=%.0f", main.shell.paneCornerRadius))
+            return true
+        }
+        // shapeCorners=<label>: "shape corners <label>: name=<r> button=<r> newTab=<r>/<height> card=<r> tiles=fit", the
+        // sidebar's other shapes that follow Corners (#2923): the space's name and its •••, the New Tab row's fill, an open
+        // folder's card, and whether each favorite tile's corner fits the tile.
+        if let label = dict["shapeCorners"] {
+            CraLog.note("shape corners \(label): "
+                        + [SpaceHeaderView.debugCorners(ui: main.sidebarUI) ?? "name=none button=none",
+                           SpaceListView.debugShapeCorners(ui: main.sidebarUI) ?? "newTab=none card=none",
+                           FavoritesGridView.debugTilesFit(ui: main.sidebarUI) ?? "tiles=none"].joined(separator: " "))
             return true
         }
         // libraryClickBesideOn=1|0: Settings ▸ Tabs ▸ "Click beside the Library closes it" switched (LibraryClickBeside).

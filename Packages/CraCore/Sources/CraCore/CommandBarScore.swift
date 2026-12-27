@@ -155,10 +155,14 @@ public enum CommandBarScore {
         /// Whether rows are scored at all: false past `maxQueryBytes`.
         let matches: Bool
 
+        /// The typed text as an address, when it is one (#2927).
+        public let address: TypedAddress?
+
         /// `text` already lowercased.
         public init(_ text: String) {
             self.text = text
             matches = text.utf8.count <= CommandBarScore.maxQueryBytes
+            address = matches ? TypedAddress(text) : nil
             let ascii = text.utf8.allSatisfy(Key.printable)
             self.ascii = ascii
             let bytes = { (s: String) in Array((ascii ? s : s.precomposedStringWithCanonicalMapping).utf8) }
@@ -188,7 +192,20 @@ public enum CommandBarScore {
         guard !previous.isEmpty, current.hasPrefix(previous) else { return false }
         if current == previous { return true }
         guard isNarrowable(previous), isNarrowable(current) else { return false }
+        // An address finds pages by their beginning: "https://" alone finds none, so its hits can't serve "https://d".
+        // A bare host found by its name the pages it finds with a slash after it.
+        if let typed = TypedAddress(current) {
+            if let earlier = TypedAddress(previous) { guard typed.extends(earlier) else { return false } }
+            else if typed.rest != current { return false }
+        }
         return previous.count >= 3 || current.count < 3
+    }
+
+    /// The score of the page at `url`, whose text `key` holds: a page the typed address begins counts as one whose host
+    /// the typed text begins does.
+    public static func score(_ query: Query, _ key: Key, url: String) -> Double {
+        if let address = query.address, address.begins(url) { return 95 }
+        return score(query, key)
     }
 
     public static func score(_ query: Query, _ key: Key) -> Double {

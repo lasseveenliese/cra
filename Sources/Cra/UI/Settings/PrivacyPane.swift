@@ -88,7 +88,7 @@ struct PrivacyPane: View {
                 SettingsCardDivider()
                 SecureDNSRows(error: $dnsError, footnote: dnsFootnote)
             }
-            if let dnsError { SettingsFootnote(dnsError).foregroundStyle(.red) }
+            if let dnsError { SettingsFootnote(error: dnsError) }
 
             // Not in Arc's settings (Arc leaves it to macOS's prompt): Crest and Ardia show this row, Victor's ask
             // (8 Dec 2026). PasskeyAccess decides what it says.
@@ -122,7 +122,7 @@ struct PrivacyPane: View {
             SettingsFeatureCard {
                 SettingsPlainRow("Clear browsing data",
                                    detail: "Delete history, cookies and cache for this space’s profile.",
-                                   trailing: { Button(L10n.tr("Clear…")) { actions.openURL(BrowsingDataClear.pageURL) } })
+                                   trailing: { Button(L10n.tr("Clear…")) { actions.openURL(BrowsingDataClear.pageURL) }.clickTarget(L10n.tr("Clear…")) })
                 SettingsCardDivider()
                 // Discussion #1282: one switch that stops everything Cra itself sends.
                 SettingsToggleRow("Send anonymous data to Cra",

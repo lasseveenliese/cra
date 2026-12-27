@@ -48,6 +48,12 @@ final class MCPInput {
     /// The cursor the user may be watching; `watching` is read once a call.
     var pointer: MCPPointerWatcher?
     private var watching = false
+    private static var contextMenuSuppression = MCPInputPlan.ContextMenuSuppressionTracker<ObjectIdentifier>()
+    private var contextMenuToken: UInt64?
+    /// Schedules the delayed context-menu suppression reset; tests substitute a manual queue.
+    var scheduleContextMenuReset: (@MainActor @escaping () -> Void) -> Void = { action in
+        Task { @MainActor in try? await Task.sleep(for: .milliseconds(MCPInputPlan.contextMenuSuppressMs)); action() }
+    }
 
     /// Mouse button, click count and modifiers of a page_click.
     private var button = "left"
@@ -911,10 +917,13 @@ final class MCPInput {
     /// Press and release `button` clickCount times at a point; `between` runs while it is held.
     private func pressMouse(at point: CGPoint, between: (() async throws -> Void)? = nil) async throws {
         let buttons = ["left": 1, "right": 2, "middle": 4][button] ?? 1
-        if button == "right" { browser.suppressesContextMenu = true }
         // The user sees what is about to be pressed before the page answers it.
         if watching { try await pause(MCPAgentPresence.dwell) }
         pointer?.pressed()
+        if button == "right" {
+            contextMenuToken = Self.contextMenuSuppression.arm(for: ObjectIdentifier(browser))
+            browser.suppressesContextMenu = true
+        }
         for count in 1...clickCount {
             mouseDownButton = button
             dispatched = true
@@ -1277,6 +1286,11 @@ final class MCPInput {
     /// picking them in the open panel would. No chooser within two seconds is refused.
     private func uploadThroughChooser(_ paths: [String]) async throws -> [String: Any] {
         guard let stageUploads else { throw Failure(message: "Upload staging is unavailable.") }
+        try check()
+        let files = try await stageUploads(paths) { [weak self] in self.map { (try? $0.check()) != nil } ?? false }
+        var stagedFilesToDiscard: [String]? = files
+        defer { if let stagedFilesToDiscard { discardUploads?(stagedFilesToDiscard) } }
+        try check()
         let id = ObjectIdentifier(browser)
         MCPPage.fileChoosers[id] = nil
         choosersIntercepted = true
@@ -1315,8 +1329,8 @@ final class MCPInput {
           this.addEventListener('change', this.craUploadListener, true);
         }
         """])
-        let files = try await stageUploads(paths) { [weak self] in self.map { (try? $0.check()) != nil } ?? false }
-        do { try check() } catch { discardUploads?(files); throw error }
+        try check()
+        stagedFilesToDiscard = nil
         // From here a cancellation can hide a successful selection; keep the staged files, as upload() does.
         _ = try await rawCall("DOM.setFileInputFiles", ["backendNodeId": chooser.node, "files": files])
         try check()
@@ -1476,10 +1490,21 @@ final class MCPInput {
     private static let strokeStep = 0.016
 
     private func cleanup() async {
-        if browser.suppressesContextMenu {
-            // Chromium asks for the menu just after the press; keep refusing it a little longer.
-            let browser = browser
-            Task { @MainActor in try? await Task.sleep(for: .milliseconds(600)); browser.suppressesContextMenu = false }
+        if let token = contextMenuToken {
+            contextMenuToken = nil
+            let id = ObjectIdentifier(browser)
+            if browser.isClosed {
+                if Self.contextMenuSuppression.shouldClear(token: token, for: id) {
+                    browser.suppressesContextMenu = false
+                }
+            } else {
+                // Chromium asks for the menu just after the press; keep refusing it a little longer.
+                scheduleContextMenuReset { [weak browser] in
+                    if Self.contextMenuSuppression.shouldClear(token: token, for: id) {
+                        browser?.suppressesContextMenu = false
+                    }
+                }
+            }
         }
         if choosersIntercepted {
             _ = try? await rawCall("Page.setInterceptFileChooserDialog", ["enabled": false])

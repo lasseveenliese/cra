@@ -58,7 +58,7 @@ struct ExtensionsPane: View {
                     .disabled(!store.settings.chromeEngine)
             }
             .padding(.top, 7.5)
-            if let error { SettingsFootnote(error).foregroundStyle(.red) }
+            if let error { SettingsFootnote(error: error) }
             SettingsFootnote(store.settings.chromeEngine
                              ? (extensions.needsRestart ? L10n.tr("Restart Cra to apply the change.") : L10n.tr("Extensions load when Cra starts."))
                              : L10n.tr("Extensions need System ▸ Environment ▸ Chrome extensions and DevTools."))
