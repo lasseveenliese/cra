@@ -25,8 +25,8 @@
 "Show Toolbar" = "Symbolleiste einblenden";  // Sources/Cra/App/AppDelegate.swift:2911
 "Expand Pinned Tabs" = "Angeheftete Tabs ausklappen";  // Sources/Cra/App/AppDelegate.swift:2912
 "Collapse Pinned Tabs" = "Angeheftete Tabs einklappen";  // Sources/Cra/App/AppDelegate.swift:2912
-"Hide Reader" = "Reader ausblenden";  // Sources/Cra/App/AppDelegate.swift:2913
-"Show Reader" = "Reader einblenden";  // Sources/Cra/App/AppDelegate.swift:2913
+"Hide Reader" = "Reader-Modus deaktivieren";  // Sources/Cra/App/AppDelegate.swift:2913
+"Show Reader" = "Reader-Modus aktivieren";  // Sources/Cra/App/AppDelegate.swift:2913
 "Turn off Developer Mode for this Site" = "Entwicklermodus für diese Website deaktivieren";  // Sources/Cra/App/AppDelegate.swift:2989
 "Turn on Developer Mode for this Site" = "Entwicklermodus für diese Website aktivieren";  // Sources/Cra/App/AppDelegate.swift:2989
 "Unpin Tab" = "Tab lösen";  // Sources/Cra/App/AppDelegate.swift:2991
@@ -77,7 +77,7 @@
 "Troubleshooting" = "Fehlerbehebung";  // Sources/Cra/App/AppDelegate.swift:4428
 "Export Diagnostics…" = "Diagnosedaten exportieren…";  // Sources/Cra/App/AppDelegate.swift:4429
 "New Tab…" = "Neuer Tab…";  // Sources/Cra/App/KeyBindings.swift:262
-"Blank Window" = "Leeres Fenster";  // Sources/Cra/App/KeyBindings.swift:265
+"Blank Window" = "Neues leeres Fenster";  // Sources/Cra/App/KeyBindings.swift:265
 "New Little Window" = "Neues Little Window";  // Sources/Cra/App/KeyBindings.swift:270
 "Restore Last Closed Tab" = "Letzten geschlossenen Tab wiederherstellen";  // Sources/Cra/App/KeyBindings.swift:271
 "Open Command Bar" = "Befehlsleiste öffnen";  // Sources/Cra/App/KeyBindings.swift:272
@@ -155,7 +155,7 @@
 "Previous Recent Tab" = "Vorheriger zuletzt verwendeter Tab";  // Sources/Cra/App/KeyBindings.swift:422
 "Next Recent Tab in All Spaces" = "Nächster zuletzt verwendeter Tab (alle Spaces)";  // Sources/Cra/App/KeyBindings.swift:424
 "Previous Recent Tab in All Spaces" = "Vorheriger zuletzt verwendeter Tab (alle Spaces)";  // Sources/Cra/App/KeyBindings.swift:426
-"Clear Today" = "Temporäre Tabs archivieren";  // Sources/Cra/App/KeyBindings.swift:428
+"Clear Today" = "Nicht angeheftete Tabs archivieren";  // Sources/Cra/App/KeyBindings.swift:428
 "Add to Favorites" = "Zu Favoriten hinzufügen";  // Sources/Cra/App/KeyBindings.swift:429
 "Join Meeting" = "An Meeting teilnehmen";  // Sources/Cra/App/KeyBindings.swift:432
 "Rename Tab…" = "Tab umbenennen…";  // Sources/Cra/App/KeyBindings.swift:434
@@ -176,7 +176,7 @@
 "View History" = "Verlauf anzeigen";  // Sources/Cra/App/KeyBindings.swift:463
 "View Archive…" = "Archiv anzeigen…";  // Sources/Cra/App/KeyBindings.swift:465
 "Clear Archive" = "Archiv leeren";  // Sources/Cra/App/KeyBindings.swift:466
-"Open Library…" = "Bibliothek öffnen…";  // Sources/Cra/App/KeyBindings.swift:468
+"Open Library…" = "Bibliothek anzeigen…";  // Sources/Cra/App/KeyBindings.swift:468
 "View Downloads…" = "Downloads anzeigen…";  // Sources/Cra/App/KeyBindings.swift:469
 "View Boosts…" = "Boosts anzeigen…";  // Sources/Cra/App/KeyBindings.swift:471
 "View Easels…" = "Easels anzeigen…";  // Sources/Cra/App/KeyBindings.swift:473
@@ -1397,13 +1397,13 @@
 "Open a New Tab" = "Neuen Tab öffnen";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:19
 "Open the Command Bar to create a new tab" = "Befehlsleiste öffnen, um einen neuen Tab zu erstellen";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:19
 "Switch to a Recent Tab" = "Zu einem zuletzt verwendeten Tab wechseln";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:20
-"Hold this to quickly switch between recent tabs" = "Gedrückt halten, um schnell zwischen den zuletzt verwendeten Tabs zu wechseln";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:20
+"Hold this to quickly switch between recent tabs" = "Gedrückt halten und durch die letzten Tabs wechseln";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:20
 "Copy Page URL" = "Seiten-URL kopieren";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:21
 "Copy the current tab's URL without trackers" = "URL des aktuellen Tabs ohne Tracker kopieren";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:21
 "View multiple websites side-by-side" = "Mehrere Websites nebeneinander anzeigen";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:22
 "Open Little Window" = "Little Window öffnen";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:23
-"Use a smaller browser window for quick searches" = "Für schnelle Suchen ein kleineres Browserfenster verwenden";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:23
-"View All" = "Alle anzeigen";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:109
+"Use a smaller browser window for quick searches" = "In einem kleinen Fenster schnell suchen";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:23
+"View All" = "Alle";  // Sources/Cra/UI/Windows/EssentialShortcutsWindow.swift:109
 "Close Side Panel" = "Seitenbereich schließen";  // Sources/Cra/UI/Windows/ExtensionSidePanel.swift:103
 "Abort" = "Abbrechen";  // Sources/Cra/UI/Windows/HeaderOverrideBanner.swift:15
 "Clear header overrides for this session immediately" = "Header-Änderungen für diese Sitzung sofort löschen";  // Sources/Cra/UI/Windows/HeaderOverrideBanner.swift:56
